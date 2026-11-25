@@ -1,0 +1,18 @@
+# 虚拟环境
+.conda/
+__pycache__/
+*.pyc
+
+# 生成素材（不要传到 GitHub，太大了）
+01_assets/
+03_keyframes/
+04_clips/
+05_output/
+07_logs/
+
+# 媒体文件
+*.mp4
+*.png
+*.jpg
+*.wav
+*.mp3
