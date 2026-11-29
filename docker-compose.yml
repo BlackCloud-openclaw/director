@@ -1,0 +1,246 @@
+version: '3.8'
+
+services:
+  # 1. 核心数据库 (PostgreSQL)
+  director-db:
+    image: postgres:16-alpine
+    container_name: director-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: director
+      POSTGRES_PASSWORD: director_pass
+      POSTGRES_DB: director_db
+    ports:
+      - "5433:5432"
+    volumes:
+      - director-db-data:/var/lib/postgresql/data
+    networks:
+      - director_net
+
+  # 2. 后端 (FastAPI)
+  director-backend:
+    build:
+      context: ./06_src/backend
+      dockerfile: Dockerfile
+    container_name: director-backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql://director:director_pass@director-db:5432/director_db
+      - COMFYUI_URL=http://comfyui:8188
+      - LLM_URL=http://llamacpp-qwen:8080/v1
+      - VL_URL=http://llamacpp-qwen-vl:8080/v1
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./01_assets:/app/01_assets
+      - ./02_scripts:/app/02_scripts
+      - ./03_keyframes:/app/03_keyframes
+      - ./04_clips:/app/04_clips
+      - ./06_src/workflows:/app/workflows
+      # 关键：把 DSH 的工作区挂载进来，后端才能读取 DSH 导出的 JSON
+      - /home/data/dsh-workspace:/dsh-workspace
+    depends_on:
+      - director-db
+    networks:
+      - director_net
+      - short_drama_net
+
+  # 3. 前端 (Nginx)
+  director-frontend:
+    build:
+      context: ./06_src/frontend
+      dockerfile: Dockerfile
+    container_name: director-frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      - director-backend
+    networks:
+      - director_net
+
+  # 4. 视频生成引擎 (ComfyUI)
+  comfyui:
+    image: comfyui-rocm:7.2.1-flashattn
+    container_name: comfyui
+    restart: unless-stopped
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    security_opt:
+      - seccomp=unconfined
+    ports:
+      - "8188:8188"
+    volumes:
+      - /home/data/ai-short-drama/models:/opt/ComfyUI/models
+      - /home/data/ai-short-drama/output:/opt/ComfyUI/output
+      - /home/data/ai-short-drama/input:/opt/ComfyUI/input
+      - /home/data/ai-short-drama/workflows:/opt/ComfyUI/user/default/workflows
+    environment:
+      PYTHONUNBUFFERED: "1"
+    working_dir: /opt/ComfyUI
+    command: ["python", "main.py", "--listen", "0.0.0.0", "--port", "8188", "--use-flash-attention"]
+    networks:
+      - short_drama_net
+
+  # 5. DeepSeek Harness (短剧工作台)
+  dsh:
+    image: smanx/deepseek-harness:devtools-min-0.2.1-rc.5
+    container_name: dsh
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3080:3080"
+    environment:
+      - DSH_CONTAINER_KEY=director_pass
+    volumes:
+      - dsh-data:/root/.dsh
+      - /home/data/dsh-workspace:/workspace
+      - /home/data/projects/director:/workspace/director
+    networks:
+      - short_drama_net
+
+  # ==========================================
+  # 以下模型服务默认不启动，按需手动拉起
+  # ==========================================
+
+  # 6. 通用 Agent (主力统筹与脚本拆解)
+  llamacpp-qwen:
+    image: ghcr.nju.edu.cn/ggml-org/llama.cpp:server-rocm
+    container_name: llamacpp-qwen
+    profiles: ["manual"]
+    restart: unless-stopped
+    ports:
+      - "8089:8080"
+    volumes:
+      - /home/data/llama-models:/models:ro
+    environment:
+      - GGML_HIPBLAS=on
+      - LLAMA_SET_ROWS=1
+      - ROCBLAS_USE_HIPBLASLT=1
+      - HSA_ENABLE_SDMA=0
+      - HSA_OVERRIDE_GFX_VERSION=11.0.0
+    command: >-
+      -m /models/Qwen3.8-27B-UD-Q4_K_M.gguf
+      --mmproj /models/mmproj-F16.gguf
+      --host 0.0.0.0
+      --port 8080
+      --jinja
+      --chat-template-file /models/qwen_template_original.jinja
+      -ngl -1
+      --threads 16
+      --threads-batch 32
+      --parallel 1
+      --n-predict 32768
+      --batch-size 2048
+      --ubatch-size 256
+      --ctx-size 262144
+      --cache-type-k q4_0
+      --cache-type-v q4_0
+      --spec-type draft-mtp
+      --spec-draft-n-max 2
+      --temp 0.72
+      --top-p 0.9
+      --top-k 50
+      --repeat_penalty 1.06
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    networks:
+      - short_drama_net
+
+  # 7. 剧本专精模型 (网文作者)
+  llamacpp-writer:
+    image: ghcr.nju.edu.cn/ggml-org/llama.cpp:server-rocm
+    container_name: llamacpp-writer
+    profiles: ["manual"]
+    restart: unless-stopped
+    ports:
+      - "8082:8080"
+    volumes:
+      - /home/data/llama-models:/models:ro
+    environment:
+      - GGML_HIPBLAS=on
+      - LLAMA_SET_ROWS=1
+      - ROCBLAS_USE_HIPBLASLT=1
+      - HSA_ENABLE_SDMA=0
+      - HSA_OVERRIDE_GFX_VERSION=11.0.0
+    command: >-
+      -m /models/Qwen3.5-27B-WebNovel-Writer-zh.Q8_0.gguf
+      --host 0.0.0.0
+      --port 8080
+      --jinja
+      --flash-attn on
+      -ngl -1
+      --threads 16
+      --ctx-size 32768
+      --temp 0.72
+      --top-p 0.9
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    networks:
+      - short_drama_net
+
+
+  # 9. 视觉审查大模型
+  llamacpp-qwen-vl:
+    image: proxy.vvvv.ee/kyuz0/amd-strix-halo-toolboxes:rocm-10.0-rocmfpx
+    container_name: llamacpp-qwen-vl
+    profiles: ["manual"]
+    restart: unless-stopped
+    ports:
+      - "8091:8080"
+    volumes:
+      - /home/data/llama-models:/models:ro
+    environment:
+      - GGML_HIPBLAS=on
+      - LLAMA_SET_ROWS=1
+      - ROCBLAS_USE_HIPBLASLT=1
+      - HSA_ENABLE_SDMA=0
+    command:
+      - llama-server
+      - -m
+      - /models/Qwen3-VL-8B-Instruct-Q4_0_ROCMFP4_COHERENT.gguf
+      - --mmproj
+      - /models/mmproj-BF16.gguf
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --jinja
+      - -fa
+      - "1"
+      - -ngl
+      - "999"
+      - --load-mode
+      - none
+      - --threads
+      - "16"
+      - --parallel
+      - "1"
+      - --ctx-size
+      - "8192"
+      - --n-predict
+      - "1024"
+      - --temp
+      - "0.2"
+      - --no-warmup
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    networks:
+      - short_drama_net
+    security_opt:
+      - seccomp=unconfined
+
+volumes:
+  director-db-data:
+  dsh-data:
+
+networks:
+  director_net:
+    driver: bridge
+  short_drama_net:
+    external: true
+    name: docker_short_drama_net
