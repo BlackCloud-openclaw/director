@@ -1,0 +1,10 @@
+__pycache__
+*.pyc
+*.pyo
+*.egg-info
+.git
+.gitignore
+*.log
+.env
+venv
+.venv

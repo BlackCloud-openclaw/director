@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, ForeignKey
+from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, ForeignKey, Boolean
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship
 from datetime import datetime
 import os
@@ -60,12 +60,27 @@ class Keyframe(Base):
     shot_id = Column(Integer, ForeignKey("shots.id"), index=True)      # 关联宏观镜头
     sequence_no = Column(Integer, default=1, index=True)               # 序列号 1,2,3...（接龙顺序）
     image_prompt = Column(Text, default="")                             # 该关键帧的英文生图提示词（0.3-0.5s 微动作，构图级精细）
+    image_prompt_cn = Column(Text, default="")                          # 该关键帧的中文画面描述（与英文 prompt 对照，供导演核对）
     image_path = Column(String(500), default="")                        # ComfyUI 图生图结果相对路径（空=未生成）
     referenced_assets = Column(String(500), default="")                 # 出图垫图溯源：用到的资产名，如 "焦飞, 邋遢老道"
+    is_continuous = Column(Boolean, default=True, index=True)           # 与上一帧能否连贯生成视频：True=微动作连续；False=转镜头/景别切换/时间跳跃（硬切）
     review_status = Column(String(20), default="pending", index=True)   # pending / approved / rejected
     created_at = Column(DateTime, default=datetime.utcnow)
 
     shot = relationship("Shot", backref="keyframes")
+
+# 3.2 视频片段表（"首尾帧接龙"：同一 Shot 下相邻两关键帧生成一段视频）
+class VideoSegment(Base):
+    __tablename__ = "video_segments"
+    id = Column(Integer, primary_key=True, index=True)
+    shot_id = Column(Integer, ForeignKey("shots.id"), index=True)      # 关联宏观镜头
+    start_frame_id = Column(Integer, ForeignKey("keyframes.id"))      # 起始帧（KF1）
+    end_frame_id = Column(Integer, ForeignKey("keyframes.id"))        # 结束帧（KF2）
+    video_path = Column(String(500), default="")                      # 视频相对路径（如 video/xxx.mp4）
+    review_status = Column(String(20), default="pending", index=True) # pending / approved / rejected
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    shot = relationship("Shot", backref="video_segments")
 
 # 4. 遗留状态变体表（旧结构）：启动时一次性合并进主表后不再写入，仅保留历史数据
 class AssetVariant(Base):

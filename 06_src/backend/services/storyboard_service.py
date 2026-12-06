@@ -1,0 +1,188 @@
+import traceback
+from fastapi import HTTPException
+from database import SessionLocal, Asset, Shot, Keyframe, VideoSegment
+from models.schemas import DEFAULT_PROJECT
+from services.llm_service import (
+    chunk_text, call_llm_json, make_asset_prompt_builder, make_shot_prompt_builder,
+    make_keyframe_prompt_builder, SHOT_SYSTEM_PROMPT, KEYFRAME_SYSTEM_PROMPT,
+    _norm_chars, _norm_dialogue, _norm_duration, _norm_keyframes, TYPE_MAP, _norm_name
+)
+
+def _asset_names_by_type(project_name: str):
+    db = SessionLocal()
+    try:
+        scenes = [a.name for a in db.query(Asset).filter(Asset.project_name == project_name, Asset.asset_type == "scene").all()]
+        chars = [a.name for a in db.query(Asset).filter(Asset.project_name == project_name, Asset.asset_type == "character").all()]
+    finally:
+        db.close()
+    return scenes[:30], chars[:40]
+
+def _get_char_aliases_map(project_name: str):
+    """从数据库中提取角色的别名映射表"""
+    db = SessionLocal()
+    try:
+        chars = db.query(Asset).filter(Asset.project_name == project_name, Asset.asset_type == "character").all()
+        result = {}
+        for c in chars:
+            desc = c.description or ""
+            aliases = []
+            if "别名" in desc:
+                part = desc.split("别名")[-1].strip("：: （）()")
+                aliases = [a.strip() for a in part.split("、")]
+            result[c.name] = aliases
+        return result
+    finally:
+        db.close()
+
+def shot_to_dict(s) -> dict:
+    return {
+        "id": s.id, "project_name": s.project_name, "shot_no": s.shot_no,
+        "scene_name": s.scene_name, "characters": s.characters, "visual_desc": s.visual_desc,
+        "dialogue": s.dialogue, "source_text": s.source_text, "duration": s.duration,
+        "keyframe_count": len(s.keyframes) if s.keyframes else 0, "review_status": s.review_status
+    }
+
+def keyframe_to_dict(k) -> dict:
+    return {
+        "id": k.id,
+        "shot_id": k.shot_id,
+        "sequence_no": k.sequence_no or 0,
+        "image_prompt": k.image_prompt or "",
+        "image_prompt_cn": k.image_prompt_cn or "",
+        "image_path": k.image_path or "",
+        "referenced_assets": k.referenced_assets or "",
+        "is_continuous": bool(k.is_continuous) if k.is_continuous is not None else True,
+        "review_status": k.review_status or "pending",
+    }
+
+def video_segment_to_dict(v) -> dict:
+    return {
+        "id": v.id,
+        "shot_id": v.shot_id,
+        "start_frame_id": v.start_frame_id,
+        "end_frame_id": v.end_frame_id,
+        "video_path": v.video_path or "",
+        "review_status": v.review_status or "pending",
+    }
+
+def process_novel_sync(novel_text: str, project_name: str = DEFAULT_PROJECT, progress_cb=None):
+    chunks = chunk_text(novel_text)
+    if not chunks: raise HTTPException(status_code=400, detail="小说文本为空")
+    
+    merged = {}
+    order = []
+    known_scenes, known_chars = _asset_names_by_type(project_name)
+    builder = make_asset_prompt_builder(known_chars, known_scenes)
+
+    for idx, chunk in enumerate(chunks):
+        if progress_cb: progress_cb(f"正在提取第 {idx + 1}/{len(chunks)} 块...")
+        try:
+            items = call_llm_json(chunk, builder)
+        except Exception as e:
+            print(f"❌ 第 {idx + 1} 块失败: {e}")
+            continue
+
+        for it in items:
+            name = _norm_name(it.get("name"))
+            if not name or len(name) > 20: continue
+            atype = TYPE_MAP.get(str(it.get("type", "")).strip().lower())
+            if atype is None: continue
+            
+            desc = str(it.get("description") or "").strip()[:300]
+            aliases = it.get("aliases", [])
+            if aliases:
+                desc += f"（别名：{'、'.join(aliases)}）"
+
+            iprompt = str(it.get("image_prompt") or "").strip()[:600]
+            iprompt_cn = str(it.get("image_prompt_cn") or "").strip()[:600]
+
+            if name not in merged:
+                merged[name] = {"type": atype, "name": name, "description": desc, "image_prompt": iprompt, "image_prompt_cn": iprompt_cn}
+                order.append(name)
+            else:
+                cur = merged[name]
+                if len(desc) > len(cur["description"]): cur["description"] = desc
+                if len(iprompt) > len(cur["image_prompt"]): cur["image_prompt"] = iprompt
+                if len(iprompt_cn) > len(cur["image_prompt_cn"]): cur["image_prompt_cn"] = iprompt_cn
+
+    db = SessionLocal()
+    try:
+        for name in order:
+            rec = merged[name]
+            asset = db.query(Asset).filter(Asset.project_name == project_name, Asset.name == name).first()
+            if asset:
+                if len(rec["description"]) > len(asset.description or ""): asset.description = rec["description"]
+                if len(rec["image_prompt"]) > len(asset.image_prompt or ""): asset.image_prompt = rec["image_prompt"]
+                if rec["image_prompt_cn"]: asset.image_prompt_cn = rec["image_prompt_cn"]
+            else:
+                db.add(Asset(project_name=project_name, asset_type=rec["type"], name=name, description=rec["description"], image_prompt=rec["image_prompt"], image_prompt_cn=rec["image_prompt_cn"]))
+        db.commit()
+    finally: db.close()
+
+    return {"message": f"提取完成：共 {len(order)} 个资产"}
+
+def process_storyboard_sync(novel_text: str, project_name: str = DEFAULT_PROJECT, progress_cb=None):
+    chunks = chunk_text(novel_text)
+    if not chunks: raise HTTPException(status_code=400, detail="小说文本为空")
+    
+    scene_names, char_names = _asset_names_by_type(project_name)
+    char_aliases_map = _get_char_aliases_map(project_name)
+    merged = []
+
+    for idx, chunk in enumerate(chunks):
+        if progress_cb: progress_cb(f"[1/2] 提取骨架：{idx + 1}/{len(chunks)}")
+        builder = make_shot_prompt_builder(idx + 1, len(chunks), scene_names, char_names, char_aliases_map)
+        try:
+            items = call_llm_json(chunk, builder, SHOT_SYSTEM_PROMPT, budgets=(8192, 16384), timeout_s=600)
+            for it in items:
+                if not it.get("visual_desc") and it.get("dialogue") == "[]": continue
+                merged.append({
+                    "scene_name": str(it.get("scene_name") or "").strip()[:100],
+                    "characters": _norm_chars(it.get("characters")),
+                    "visual_desc": str(it.get("visual_desc") or "").strip()[:500],
+                    "dialogue": _norm_dialogue(it.get("dialogue")),
+                    "source_text": str(it.get("source_text") or "").strip()[:500],
+                    "duration": _norm_duration(it.get("duration")),
+                })
+        except Exception as e:
+            print(f"❌ 骨架失败 {idx+1}: {e}")
+
+    db = SessionLocal()
+    shot_rows = []
+    try:
+        shot_ids = [r[0] for r in db.query(Shot.id).filter(Shot.project_name == project_name).all()]
+        if shot_ids:
+            db.query(VideoSegment).filter(VideoSegment.shot_id.in_(shot_ids)).delete(synchronize_session=False)
+            db.query(Keyframe).filter(Keyframe.shot_id.in_(shot_ids)).delete(synchronize_session=False)
+        db.query(Shot).filter(Shot.project_name == project_name).delete(synchronize_session=False)
+        db.commit()
+        
+        for i, rec in enumerate(merged, start=1):
+            shot = Shot(project_name=project_name, shot_no=f"S{i:03d}", review_status="pending", **rec)
+            db.add(shot); db.flush()
+            shot_rows.append((shot.id, f"S{i:03d}", rec))
+        db.commit()
+    finally: db.close()
+
+    total_kf = 0
+    for i, (shot_id, shot_no, rec) in enumerate(shot_rows, start=1):
+        if progress_cb: progress_cb(f"[2/2] 生成关键帧：{shot_no} ({i}/{len(shot_rows)})")
+        kb = make_keyframe_prompt_builder(rec)
+        kfs = []
+        try:
+            items = call_llm_json("", kb, KEYFRAME_SYSTEM_PROMPT, budgets=(16384, 24576), timeout_s=1500)
+            kfs = _norm_keyframes(items)
+        except Exception as e:
+            print(f"⚠️ {shot_no} 关键帧请求失败: {e}")
+            continue
+
+        if not kfs: continue
+        db = SessionLocal()
+        try:
+            for j, kp in enumerate(kfs, start=1):
+                db.add(Keyframe(shot_id=shot_id, sequence_no=j, image_prompt=kp["image_prompt"], image_prompt_cn=kp.get("image_prompt_cn", ""), is_continuous=kp.get("is_continuous", True)))
+            db.commit()
+            total_kf += len(kfs)
+        finally: db.close()
+
+    return {"message": f"分镜完成：共 {len(shot_rows)} 个镜头、{total_kf} 张关键帧"}

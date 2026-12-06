@@ -5,305 +5,130 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="icon" href="data:,">
     <title>Director - 资产 / 分镜审核台</title>
+    <!-- 换回官方源，并加上备用样式，即使 Tailwind 挂掉页面也不会崩 -->
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
     <style>
-        body { background-color: #121212; color: #e5e7eb; }
+        body { background-color: #121212; color: #e5e7eb; font-family: sans-serif; margin: 0; padding: 20px; }
         ::-webkit-scrollbar { width: 8px; height: 8px; }
         ::-webkit-scrollbar-track { background: #1e1e1e; }
         ::-webkit-scrollbar-thumb { background: #4b5563; border-radius: 4px; }
 
-        /* 表格滚动容器 + 粘性表头（border-separate 保证 sticky 时边框不消失） */
-        .table-scroll { max-height: calc(100vh - 330px); min-height: 220px; overflow-y: auto; }
-        .review-table { border-collapse: separate; border-spacing: 0; table-layout: fixed; width: 100%; }
+        .table-scroll { max-height: calc(100vh - 300px); min-height: 200px; overflow-y: auto; border: 1px solid #333; background: #1e1e1e; border-radius: 8px; }
+        .review-table { border-collapse: collapse; table-layout: fixed; width: 100%; text-align: left; }
+        .review-table th, .review-table td { padding: 10px; border-bottom: 1px solid #333; }
         .review-table thead th { position: sticky; top: 0; z-index: 10; background: #2d2d2d; }
+        
+        /* 兜底样式：强制限制资产图大小 */
+        .force-thumbnail {
+            width: 100px !important;
+            height: 100px !important;
+            object-fit: cover !important;
+            border-radius: 6px;
+            cursor: zoom-in;
+            display: block;
+            margin: 0 auto;
+        }
     </style>
 </head>
-<body class="antialiased font-sans">
-    <div id="app" class="max-w-7xl mx-auto p-8">
-        <!-- 头部 -->
-        <header class="flex justify-between items-center mb-6 border-b border-gray-700 pb-4">
-            <h1 class="text-3xl font-bold text-white tracking-widest">🎬 Director 控制台</h1>
-            <span class="text-sm text-gray-400">当前项目：仙葫 · 资产库 / 分镜表</span>
+<body>
+    <div id="app" class="max-w-7xl mx-auto">
+        <header class="flex justify-between items-center mb-6 pb-4 border-b border-gray-700">
+            <h1 class="text-3xl font-bold text-white">🎬 Director 控制台</h1>
+            <span class="text-gray-400">当前项目：仙葫</span>
         </header>
 
         <!-- 输入区 -->
-        <div class="bg-[#1e1e1e] rounded-xl shadow-lg border border-gray-800 p-6 mb-5">
-            <h2 class="text-lg font-bold mb-4 text-gray-200">📖 小说文本（用于资产提取 / 分镜生成）</h2>
-            <textarea v-model="novelText" rows="4" class="w-full bg-[#121212] text-gray-300 border border-gray-700 rounded-lg p-3 focus:outline-none focus:border-blue-500 mb-4" placeholder="请粘贴《仙葫》的小说章节片段..."></textarea>
+        <div class="bg-[#1e1e1e] p-6 rounded-lg border border-gray-800 mb-6">
+            <textarea v-model="novelText" rows="4" class="w-full bg-[#121212] text-gray-300 border border-gray-700 rounded p-3 mb-4 focus:outline-none focus:border-blue-500" placeholder="请粘贴《仙葫》的小说章节片段..."></textarea>
+            <div class="mb-4">
+                <label class="block text-sm text-gray-400 mb-1" for="global-style">全局画风约束 (Global Style Prompt)</label>
+                <input id="global-style" v-model="globalStyle" type="text" class="w-full bg-[#121212] text-gray-300 border border-gray-700 rounded p-2 focus:outline-none focus:border-blue-500" placeholder="如 (masterpiece, best quality, 3D Chinese anime style:1.2), Xianxia...">
+                <p class="text-xs text-gray-500 mt-1">该约束会拼接到每张出图提示词最前面，作用于资产图与关键帧图。</p>
+            </div>
             <div class="flex gap-3">
-                <button @click="extractAssets" :disabled="isExtracting || isStoryboarding" class="px-6 py-2 bg-blue-600 hover:bg-blue-500 disabled:bg-gray-600 text-white font-bold rounded-lg transition flex items-center gap-2">
+                <button @click="extractAssets" :disabled="isExtracting" class="px-6 py-2 bg-blue-600 hover:bg-blue-500 disabled:bg-gray-600 text-white font-bold rounded flex items-center gap-2">
                     <span v-if="isExtracting" class="animate-spin inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full"></span>
                     {{ isExtracting ? 'AI 正在分析提取...' : '🚀 发送给 AI 提取资产' }}
                 </button>
-                <button @click="generateStoryboard" :disabled="isExtracting || isStoryboarding" class="px-6 py-2 bg-purple-600 hover:bg-purple-500 disabled:bg-gray-600 text-white font-bold rounded-lg transition flex items-center gap-2">
+                <button @click="generateStoryboard" :disabled="isStoryboarding" class="px-6 py-2 bg-purple-600 hover:bg-purple-500 disabled:bg-gray-600 text-white font-bold rounded flex items-center gap-2">
                     <span v-if="isStoryboarding" class="animate-spin inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full"></span>
                     {{ isStoryboarding ? 'AI 正在生成分镜...' : '🎬 生成分镜表' }}
                 </button>
-                <button @click="batchGenerateImages" :disabled="isExtracting || isStoryboarding || generatingId !== null || batchRunning" class="px-6 py-2 bg-teal-600 hover:bg-teal-500 disabled:bg-gray-600 text-white font-bold rounded-lg transition flex items-center gap-2">
-                    <span v-if="batchRunning" class="animate-spin inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full"></span>
-                    {{ batchRunning ? '批量生成中...（每 10s 自动刷新）' : '🎨 一键批量生成资产图' }}
-                </button>
             </div>
-            <p v-if="progressMsg" class="text-xs text-gray-400 mt-3 flex items-center gap-2">
-                <span class="animate-pulse">⏳</span>{{ progressMsg }}（长文需要数分钟到数十分钟，页面可保持打开）
-            </p>
+            <p v-if="progressMsg" class="text-sm text-gray-400 mt-3">⏳ {{ progressMsg }}</p>
         </div>
 
-        <!-- Tab 页签 -->
+        <!-- Tab 切换 -->
         <div class="flex gap-2 mb-4">
-            <button @click="activeTab = 'assets'"
-                    class="px-5 py-2.5 rounded-lg font-bold text-sm transition flex items-center gap-2 border"
-                    :class="activeTab === 'assets' ? 'bg-blue-600 border-blue-500 text-white shadow' : 'bg-[#1e1e1e] border-gray-700 text-gray-400 hover:text-gray-200 hover:border-gray-500'">
-                📦 资产库审核
-                <span class="text-xs px-1.5 py-0.5 rounded-full" :class="activeTab === 'assets' ? 'bg-blue-500/60 text-white' : 'bg-gray-700 text-gray-300'">{{ assets.length }}</span>
-            </button>
-            <button @click="activeTab = 'shots'"
-                    class="px-5 py-2.5 rounded-lg font-bold text-sm transition flex items-center gap-2 border"
-                    :class="activeTab === 'shots' ? 'bg-purple-600 border-purple-500 text-white shadow' : 'bg-[#1e1e1e] border-gray-700 text-gray-400 hover:text-gray-200 hover:border-gray-500'">
-                🎬 分镜表审核
-                <span class="text-xs px-1.5 py-0.5 rounded-full" :class="activeTab === 'shots' ? 'bg-purple-500/60 text-white' : 'bg-gray-700 text-gray-300'">{{ shots.length }}</span>
-            </button>
+            <button @click="activeTab = 'assets'" :class="activeTab === 'assets' ? 'bg-blue-600 text-white' : 'bg-[#1e1e1e] text-gray-400'" class="px-5 py-2 rounded font-bold">📦 资产库审核 ({{ assets.length }})</button>
+            <button @click="activeTab = 'shots'" :class="activeTab === 'shots' ? 'bg-purple-600 text-white' : 'bg-[#1e1e1e] text-gray-400'" class="px-5 py-2 rounded font-bold">🎬 分镜表审核 ({{ shots.length }})</button>
         </div>
 
-        <!-- 资产库审核表 -->
-        <div v-show="activeTab === 'assets'" class="bg-[#1e1e1e] rounded-xl shadow-lg border border-gray-800 overflow-hidden">
-            <div class="table-scroll">
-                <table class="review-table text-left">
-                    <colgroup>
-                        <col style="width: 5%">
-                        <col style="width: 8%">
-                        <col style="width: 10%">
-                        <col style="width: 16%">
-                        <col style="width: 22%">
-                        <col style="width: 17%">
-                        <col style="width: 14%">
-                        <col style="width: 8%">
-                    </colgroup>
-                    <thead>
-                        <tr class="text-gray-300 text-sm">
-                            <th class="px-3 py-3 font-medium border-b border-gray-700">ID</th>
-                            <th class="px-3 py-3 font-medium border-b border-gray-700">类型</th>
-                            <th class="px-3 py-3 font-medium border-b border-gray-700">名称</th>
-                            <th class="px-3 py-3 font-medium border-b border-gray-700">中文描述</th>
-                            <th class="px-3 py-3 font-medium border-b border-gray-700">Image Prompt (EN)</th>
-                            <th class="px-3 py-3 font-medium border-b border-gray-700">Prompt (CN)</th>
-                            <th class="px-3 py-3 font-medium border-b border-gray-700">资产图</th>
-                            <th class="px-3 py-3 font-medium border-b border-gray-700 text-center">重置</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr v-for="asset in assets" :key="asset.id" class="border-b border-gray-800 hover:bg-[#252525] transition-colors">
-                            <td class="px-3 py-2.5 text-gray-400 text-sm">#{{ asset.id }}</td>
-                            <td class="px-3 py-2.5">
-                                <span class="inline-block px-2 py-0.5 text-xs rounded bg-gray-700 text-gray-300 truncate max-w-full" :title="asset.asset_type">{{ asset.asset_type }}</span>
-                            </td>
-                            <td class="px-3 py-2.5 font-bold text-gray-200 text-sm truncate" :title="asset.name">{{ asset.name }}</td>
-                            <td class="px-3 py-2.5 text-gray-400 text-sm truncate" :title="asset.description">{{ asset.description || '—' }}</td>
-                            <td class="px-3 py-2.5 text-gray-500 text-xs font-mono truncate" :title="asset.image_prompt">{{ asset.image_prompt || '—' }}</td>
-                            <td class="px-3 py-2.5 text-gray-400 text-xs truncate" :title="asset.image_prompt_cn">{{ asset.image_prompt_cn || '—' }}</td>
-                            <td class="px-3 py-2.5">
-                                <!-- 已生成：直接展示参考图 -->
-                                <img v-if="asset.image_path" :src="assetImageUrl(asset.image_path)" :alt="asset.name"
-                                     class="h-14 w-full object-cover rounded-md border border-gray-700 bg-[#121212]" loading="lazy">
-                                <!-- 生成中：Loading 状态 -->
-                                <button v-else-if="generatingId === asset.id" disabled
-                                        class="w-full h-14 flex items-center justify-center gap-2 text-xs text-gray-400 bg-[#121212] border border-gray-700 rounded-md">
-                                    <span class="animate-spin inline-block w-3.5 h-3.5 border-2 border-gray-400 border-t-transparent rounded-full"></span>
-                                    生成中...
-                                </button>
-                                <!-- 未生成：🎨 按钮 -->
-                                <button v-else @click="generateImage(asset)" :disabled="!asset.image_prompt || isExtracting || isStoryboarding || batchRunning"
-                                        class="w-full h-14 flex items-center justify-center text-xs font-bold text-white bg-purple-600/80 hover:bg-purple-500 disabled:bg-gray-700 disabled:text-gray-500 disabled:cursor-not-allowed rounded-md transition">
-                                    🎨 生成图片
-                                </button>
-                            </td>
-                            <td class="px-3 py-2.5 text-center">
-                                <button @click="openAssetEdit(asset)" class="px-2 py-1 bg-gray-600/80 hover:bg-gray-500 text-white text-xs rounded-md transition whitespace-nowrap">✏️ 重置</button>
-                            </td>
-                        </tr>
-                        <tr v-if="assets.length === 0">
-                            <td colspan="8" class="px-8 py-12 text-center text-gray-500 text-sm">暂无资产，请在上方输入小说文本并点击"🚀 发送给 AI 提取资产"。</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
+        <div v-if="activeTab === 'assets'" class="mb-3 flex items-center gap-3">
+            <button @click="generateAllAssets" :disabled="batchRunning" class="px-4 py-2 bg-teal-600 hover:bg-teal-500 disabled:bg-gray-600 text-white font-bold rounded text-sm">⚡ 一键批量生成所有资产图</button>
+            <span v-if="batchRunning" class="text-sm text-gray-400">⏳ 批量生成中，请留意弹窗/表格刷新...</span>
         </div>
 
-        <!-- 分镜表审核区 -->
-        <div v-show="activeTab === 'shots'" class="bg-[#1e1e1e] rounded-xl shadow-lg border border-gray-800 overflow-hidden">
-            <div class="table-scroll">
-                <table class="review-table text-left">
-                    <colgroup>
-                        <col style="width: 6%">
-                        <col style="width: 10%">
-                        <col style="width: 11%">
-                        <col style="width: 9%">
-                        <col style="width: 23%">
-                        <col style="width: 17%">
-                        <col style="width: 14%">
-                        <col style="width: 10%">
-                    </colgroup>
-                    <thead>
-                        <tr class="text-gray-300 text-sm">
-                            <th class="px-3 py-3 font-medium border-b border-gray-700">镜头号</th>
-                            <th class="px-3 py-3 font-medium border-b border-gray-700">场景</th>
-                            <th class="px-3 py-3 font-medium border-b border-gray-700">人物</th>
-                            <th class="px-3 py-3 font-medium border-b border-gray-700">时长·关键帧</th>
-                            <th class="px-3 py-3 font-medium border-b border-gray-700">原著文本</th>
-                            <th class="px-3 py-3 font-medium border-b border-gray-700">画面描述</th>
-                            <th class="px-3 py-3 font-medium border-b border-gray-700">台词</th>
-                            <th class="px-3 py-3 font-medium border-b border-gray-700 text-center">重置</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr v-for="shot in shots" :key="shot.id" @click="openReview(shot)" class="border-b border-gray-800 hover:bg-[#252525] transition-colors cursor-pointer" title="点击查看审片详情（关键帧序列）">
-                            <td class="px-3 py-2.5 font-mono font-bold text-purple-300 text-sm">{{ shot.shot_no }}</td>
-                            <td class="px-3 py-2.5 text-gray-300 text-sm truncate" :title="shot.scene_name || ''">{{ shot.scene_name || '—' }}</td>
-                            <td class="px-3 py-2.5 text-gray-400 text-sm truncate" :title="fmtChars(shot.characters)">{{ fmtChars(shot.characters) }}</td>
-                            <td class="px-3 py-2.5 text-center">
-                                <span class="inline-block px-1.5 py-0.5 text-xs rounded bg-blue-500/15 text-blue-400 whitespace-nowrap font-mono">{{ shot.duration }}s</span>
-                                <span class="inline-block px-1.5 py-0.5 text-xs rounded bg-teal-500/15 text-teal-400 whitespace-nowrap font-mono">{{ shot.keyframe_count }} 帧</span>
-                            </td>
-                            <td class="px-3 py-2.5 text-gray-400 text-xs truncate" :title="shot.source_text">{{ shot.source_text || '—' }}</td>
-                            <td class="px-3 py-2.5 text-gray-300 text-sm truncate" :title="shot.visual_desc">{{ shot.visual_desc || '—' }}</td>
-                            <td class="px-3 py-2.5 text-gray-500 text-xs font-mono truncate" :title="fmtDialogue(shot.dialogue)">{{ fmtDialogue(shot.dialogue) }}</td>
-                            <td class="px-3 py-2.5 text-center" @click.stop>
-                                <button @click="openShotEdit(shot)" class="px-2 py-1 bg-gray-600/80 hover:bg-gray-500 text-white text-xs rounded-md transition whitespace-nowrap">✏️ 重置</button>
-                            </td>
-                        </tr>
-                        <tr v-if="shots.length === 0">
-                            <td colspan="8" class="px-8 py-12 text-center text-gray-500 text-sm">暂无分镜，请在上方粘贴小说文本并点击"🎬 生成分镜表"。</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
+        <!-- 引入的组件 -->
+        <asset-table v-show="activeTab === 'assets'" :assets="assets" :is-extracting="isExtracting" :is-storyboarding="isStoryboarding" :generating-id="generatingId" :batch-running="batchRunning" @generate="generateImage" @edit="openAssetEdit" @preview="previewImage" @refresh="fetchAssets"></asset-table>
+        
+        <shot-table v-show="activeTab === 'shots'" :shots="shots" @review="openReview" @edit="openShotEdit"></shot-table>
+
+        <!-- 弹窗组件 -->
+        <review-modal :shot="reviewingShot" :global-style="globalStyle" @close="reviewingShot = null" @preview="previewImage"></review-modal>
+
+        <!-- 全屏图片预览 -->
+        <div v-if="previewSrc" class="fixed inset-0 z-[70] bg-black/90 flex items-center justify-center p-6 cursor-zoom-out" @click="previewSrc = null">
+            <img :src="previewSrc" class="max-w-full max-h-full object-contain rounded shadow-2xl" @click.stop>
         </div>
 
-        <!-- 审片详情弹窗：宏观镜头的关键帧接龙序列（横向滚动大图） -->
-        <div v-if="reviewingShot" class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6" @click.self="closeReview">
-            <div class="bg-[#1e1e1e] border border-gray-700 rounded-2xl shadow-2xl w-full max-w-6xl max-h-[90vh] flex flex-col">
-                <div class="flex items-center justify-between px-6 py-4 border-b border-gray-800">
-                    <div class="flex items-center gap-3 flex-wrap">
-                        <h2 class="text-lg font-bold text-white">🎞️ 审片详情 · {{ reviewingShot.shot_no }}</h2>
-                        <span class="text-sm text-gray-400">{{ reviewingShot.scene_name || '—' }} ｜ 人物：{{ fmtChars(reviewingShot.characters) }}</span>
-                        <span class="inline-block px-2 py-0.5 text-xs rounded bg-blue-500/15 text-blue-400 font-mono">时长 {{ reviewingShot.duration }}s</span>
-                        <span class="inline-block px-2 py-0.5 text-xs rounded bg-teal-500/15 text-teal-400 font-mono">{{ kfList.length }} 张关键帧 · 相邻帧接龙生成 3-5s 微视频</span>
-                    </div>
-                    <button @click="closeReview" class="text-gray-400 hover:text-white text-xl leading-none px-2">✕</button>
+        <!-- 资产编辑弹窗（重置/编辑） -->
+        <div v-if="editingAsset" class="fixed inset-0 z-[60] bg-black/80 flex items-center justify-center p-4" @click.self="editingAsset = null">
+            <div class="bg-[#1e1e1e] border border-gray-700 rounded-lg w-full max-w-2xl p-6 shadow-2xl">
+                <div class="flex justify-between items-center mb-4">
+                    <h3 class="text-xl font-bold text-white">✏️ 重置/编辑资产 · #{{ editingAsset.id }}</h3>
+                    <button @click="editingAsset = null" class="text-gray-400 hover:text-white text-2xl">✕</button>
                 </div>
-                <p v-if="reviewingShot.visual_desc" class="px-6 pt-3 text-sm text-gray-300">{{ reviewingShot.visual_desc }}</p>
-                <div class="flex-1 overflow-x-auto overflow-y-hidden px-6 py-4">
-                    <div class="flex gap-5 items-start w-max">
-                        <!-- 关键帧卡片：KF1 -> KF2 -> ... -->
-                        <div v-for="(kf, i) in kfList" :key="kf.id" class="shrink-0 w-[440px] bg-[#161616] border border-gray-800 rounded-xl p-3">
-                            <div class="flex items-center justify-between mb-2">
-                                <span class="text-sm font-bold text-teal-400 font-mono">KF{{ kf.sequence_no }}</span>
-                                <span v-if="kfLoadingId === kf.id" class="px-2 py-0.5 text-xs rounded-full bg-blue-500/15 text-blue-400">⏳ 生成中</span>
-                            </div>
-                            <!-- 大图 -->
-                            <div class="relative w-full h-64 bg-[#0d0d0d] rounded-lg overflow-hidden flex items-center justify-center">
-                                <img v-if="kf.image_path" :src="assetImageUrl(kf.image_path)" :alt="'KF' + kf.sequence_no" class="w-full h-full object-cover" loading="lazy">
-                                <template v-else>
-                                    <span class="text-gray-600 text-sm mb-2">尚未生成</span>
-                                    <button @click="redrawKf(kf)" :disabled="kfLoadingId !== null || !kf.image_prompt"
-                                            class="px-4 py-2 bg-teal-600/80 hover:bg-teal-500 disabled:bg-gray-700 disabled:text-gray-500 text-white text-sm rounded-md transition">🎨 生成图片</button>
-                                </template>
-                                <div v-if="kfLoadingId === kf.id" class="absolute inset-0 bg-black/60 flex items-center justify-center">
-                                    <span class="animate-spin inline-block w-8 h-8 border-4 border-white border-t-transparent rounded-full"></span>
-                                </div>
-                            </div>
-                            <!-- 垫图资产溯源 -->
-                            <p class="mt-2 text-xs text-amber-400/90 truncate" :title="'垫图资产：' + (kf.referenced_assets || '未生成')">{{ kf.referenced_assets ? ('垫图资产：' + kf.referenced_assets) : '垫图资产：—' }}</p>
-                            <!-- 英文 Prompt（可微调） -->
-                            <template v-if="kfTuningId === kf.id">
-                                <textarea v-model="kfTuneText" rows="4" class="mt-2 w-full text-xs font-mono text-gray-300 bg-[#0d0d0d] border border-teal-700 rounded-md p-2 leading-relaxed focus:outline-none"></textarea>
-                                <div class="flex gap-1.5 mt-1.5">
-                                    <button @click="saveKfPrompt(kf)" class="px-3 py-1 bg-teal-600/80 hover:bg-teal-500 text-white text-xs rounded-md transition">💾 保存</button>
-                                    <button @click="cancelTune" class="px-3 py-1 bg-gray-700 hover:bg-gray-600 text-gray-300 text-xs rounded-md transition">取消</button>
-                                </div>
-                            </template>
-                            <p v-else class="mt-2 text-xs font-mono text-gray-500 leading-relaxed max-h-24 overflow-y-auto whitespace-pre-wrap" :title="kf.image_prompt">{{ kf.image_prompt || '—' }}</p>
-                            <!-- 操作：只保留重绘 + 微调 Prompt -->
-                            <div class="flex gap-1.5 mt-3">
-                                <button @click="redrawKf(kf)" :disabled="kfLoadingId !== null || !kf.image_prompt"
-                                        class="flex-1 px-2 py-1.5 bg-teal-600/80 hover:bg-teal-500 disabled:bg-gray-700 disabled:text-gray-500 disabled:cursor-not-allowed text-white text-xs rounded-md transition whitespace-nowrap">🔄 重绘</button>
-                                <button @click="startTune(kf)" :disabled="kfLoadingId !== null || !kf.image_prompt"
-                                        class="flex-1 px-2 py-1.5 bg-gray-600/80 hover:bg-gray-500 disabled:opacity-30 disabled:cursor-not-allowed text-white text-xs rounded-md transition whitespace-nowrap">✏️ 微调 Prompt</button>
-                            </div>
-                        </div>
-                        <div v-if="kfList.length === 0" class="text-gray-500 text-sm px-4 py-12">该镜头没有关键帧（请重新生成分镜表）。</div>
+                <div class="space-y-3">
+                    <div>
+                        <label class="block text-sm text-gray-400 mb-1">类型 (asset_type)</label>
+                        <input v-model="editForm.asset_type" type="text" class="w-full bg-[#121212] text-gray-300 border border-gray-700 rounded p-2 focus:outline-none focus:border-blue-500" placeholder="character / scene / prop">
+                    </div>
+                    <div>
+                        <label class="block text-sm text-gray-400 mb-1">名称 (name)</label>
+                        <input v-model="editForm.name" type="text" class="w-full bg-[#121212] text-gray-300 border border-gray-700 rounded p-2 focus:outline-none focus:border-blue-500">
+                    </div>
+                    <div>
+                        <label class="block text-sm text-gray-400 mb-1">中文描述 (description)</label>
+                        <textarea v-model="editForm.description" rows="2" class="w-full bg-[#121212] text-gray-300 border border-gray-700 rounded p-2 focus:outline-none focus:border-blue-500"></textarea>
+                    </div>
+                    <div>
+                        <label class="block text-sm text-gray-400 mb-1">英文 Image Prompt</label>
+                        <textarea v-model="editForm.image_prompt" rows="4" class="w-full bg-[#121212] text-gray-300 border border-gray-700 rounded p-2 focus:outline-none focus:border-blue-500"></textarea>
                     </div>
                 </div>
-            </div>
-        </div>
-
-        <!-- 资产重置弹窗：手动修改 image_prompt / image_prompt_cn -->
-        <div v-if="editAsset" class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6" @click.self="editAsset = null">
-            <div class="bg-[#1e1e1e] border border-gray-700 rounded-2xl shadow-2xl w-full max-w-2xl p-6">
-                <div class="flex items-center justify-between mb-4">
-                    <h2 class="text-lg font-bold text-white">✏️ 资产重置 · #{{ editAsset.id }} {{ editAsset.name }}</h2>
-                    <button @click="editAsset = null" class="text-gray-400 hover:text-white text-xl leading-none px-2">✕</button>
-                </div>
-                <label class="block text-xs text-gray-400 mb-1">Image Prompt (EN) — ComfyUI 英文生图提示词</label>
-                <textarea v-model="assetEditEn" rows="5" class="w-full text-xs font-mono text-gray-300 bg-[#0d0d0d] border border-gray-700 rounded-md p-2.5 leading-relaxed focus:border-teal-600 focus:outline-none"></textarea>
-                <label class="block text-xs text-gray-400 mt-3 mb-1">Prompt (CN) — 中文提示词（供导演核对）</label>
-                <textarea v-model="assetEditCn" rows="3" class="w-full text-sm text-gray-300 bg-[#0d0d0d] border border-gray-700 rounded-md p-2.5 leading-relaxed focus:border-teal-600 focus:outline-none"></textarea>
-                <div class="flex gap-2 justify-end mt-5">
-                    <button @click="editAsset = null" class="px-4 py-1.5 bg-gray-700 hover:bg-gray-600 text-gray-300 text-sm rounded-md transition">取消</button>
-                    <button @click="saveAssetPrompts" class="px-4 py-1.5 bg-teal-600/80 hover:bg-teal-500 text-white text-sm rounded-md transition">💾 保存</button>
-                </div>
-            </div>
-        </div>
-
-        <!-- 分镜重置弹窗：手动修改宏观描述 + 管理微镜头（关键帧） -->
-        <div v-if="editShot" class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6" @click.self="closeShotEdit">
-            <div class="bg-[#1e1e1e] border border-gray-700 rounded-2xl shadow-2xl w-full max-w-3xl max-h-[90vh] flex flex-col">
-                <div class="flex items-center justify-between px-6 py-4 border-b border-gray-800">
-                    <h2 class="text-lg font-bold text-white">✏️ 分镜重置 · {{ editShot.shot_no }}（{{ editShot.scene_name || '—' }}）</h2>
-                    <button @click="closeShotEdit" class="text-gray-400 hover:text-white text-xl leading-none px-2">✕</button>
-                </div>
-                <div class="flex-1 overflow-y-auto px-6 py-4">
-                    <label class="block text-xs text-gray-400 mb-1">画面描述（宏观）</label>
-                    <textarea v-model="shotEditDesc" rows="3" class="w-full text-sm text-gray-300 bg-[#0d0d0d] border border-gray-700 rounded-md p-2.5 leading-relaxed focus:border-teal-600 focus:outline-none"></textarea>
-                    <div class="flex gap-4 mt-3">
-                        <div class="flex-1">
-                            <label class="block text-xs text-gray-400 mb-1">原著文本</label>
-                            <textarea v-model="shotEditSource" rows="3" class="w-full text-sm text-gray-300 bg-[#0d0d0d] border border-gray-700 rounded-md p-2.5 leading-relaxed focus:border-teal-600 focus:outline-none"></textarea>
-                        </div>
-                        <div class="w-28">
-                            <label class="block text-xs text-gray-400 mb-1">时长（秒）</label>
-                            <input type="number" min="1" max="60" v-model.number="shotEditDuration" class="w-full text-sm text-gray-300 bg-[#0d0d0d] border border-gray-700 rounded-md p-2 focus:border-teal-600 focus:outline-none">
-                        </div>
-                    </div>
-
-                    <h3 class="mt-5 text-sm font-bold text-gray-300">微镜头（关键帧）管理 — 当前共 {{ editKfList.length }} 帧</h3>
-                    <p class="text-xs text-gray-500 mt-1">新增的微镜头将追加到接龙序列末尾；删除后剩余帧自动重排。</p>
-                    <div class="flex gap-2 mt-2">
-                        <textarea v-model="kfNewPrompt" rows="2" placeholder="新微镜头的英文 image_prompt（40-80 词，只描述 0.3-0.5s 的微动作变化）" class="flex-1 text-xs font-mono text-gray-300 bg-[#0d0d0d] border border-gray-700 rounded-md p-2 leading-relaxed focus:border-teal-600 focus:outline-none"></textarea>
-                        <button @click="addKfToShot" :disabled="!kfNewPrompt.trim()" class="self-start px-4 py-2 bg-teal-600/80 hover:bg-teal-500 disabled:bg-gray-700 disabled:text-gray-500 text-white text-sm rounded-md transition whitespace-nowrap">＋ 添加</button>
-                    </div>
-                    <div class="mt-3 max-h-56 overflow-y-auto space-y-1.5 pr-1">
-                        <div v-for="kf in editKfList" :key="'e' + kf.id" class="flex items-center gap-2 bg-[#161616] border border-gray-800 rounded-md px-2 py-1.5">
-                            <span class="text-xs font-mono text-teal-400 shrink-0 w-12">KF{{ kf.sequence_no }}</span>
-                            <span class="text-xs text-gray-500 truncate flex-1" :title="kf.image_prompt">{{ kf.image_prompt || '—' }}</span>
-                            <span v-if="kf.referenced_assets" class="text-[10px] text-amber-400/80 shrink-0 max-w-28 truncate" :title="'垫图资产：' + kf.referenced_assets">{{ kf.referenced_assets }}</span>
-                            <button @click="deleteKf(kf)" class="text-red-400 hover:text-red-300 text-xs shrink-0">删除</button>
-                        </div>
-                    </div>
-                </div>
-                <div class="flex gap-2 justify-end px-6 py-4 border-t border-gray-800">
-                    <button @click="closeShotEdit" class="px-4 py-1.5 bg-gray-700 hover:bg-gray-600 text-gray-300 text-sm rounded-md transition">关闭</button>
-                    <button @click="saveShotInfo" class="px-4 py-1.5 bg-teal-600/80 hover:bg-teal-500 text-white text-sm rounded-md transition">💾 保存宏观信息</button>
+                <div class="flex justify-end gap-3 mt-5">
+                    <button @click="editingAsset = null" class="px-4 py-2 bg-gray-600 hover:bg-gray-500 text-white rounded">取消</button>
+                    <button @click="saveAssetEdit" class="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded">保存修改</button>
                 </div>
             </div>
         </div>
     </div>
 
+    <!-- 按顺序引入组件 -->
+    <script src="components/AssetTable.js"></script>
+    <script src="components/ShotTable.js"></script>
+    <script src="components/ReviewModal.js"></script>
+
     <script>
         const { createApp, ref, onMounted } = Vue
-
         createApp({
+            components: {
+                'asset-table': window.AssetTable,
+                'shot-table': window.ShotTable,
+                'review-modal': window.ReviewModal
+            },
             setup() {
                 const assets = ref([])
                 const shots = ref([])
@@ -312,346 +137,38 @@
                 const isStoryboarding = ref(false)
                 const activeTab = ref('assets')
                 const progressMsg = ref("")
+                const generatingId = ref(null)
+                const batchRunning = ref(false)
+                const reviewingShot = ref(null)
+                const previewSrc = ref(null)
+                const globalStyle = ref("(masterpiece, best quality, 3D Chinese anime style:1.2), Xianxia, ancient Chinese aesthetic, traditional Hanfu, ancient Chinese clothes, ")
+                const editingAsset = ref(null)
+                const editForm = ref({ asset_type: "", name: "", description: "", image_prompt: "" })
 
-                // 轮询长任务：每 4s 查一次 /api/job/{id}，直到 done / error；
-                // 单次轮询失败（网络抖动）不中断，继续下一轮；3 小时未结束视为超时。
-                const pollJob = async (jobId, label) => {
-                    const start = Date.now()
-                    while (true) {
-                        await new Promise(r => setTimeout(r, 4000))
-                        let res = null
-                        try {
-                            res = await fetch(`http://127.0.0.1:8000/api/job/${jobId}`)
-                            const data = await res.json()
-                            if (res.ok && data.progress) progressMsg.value = `${label}：${data.progress}`
-                            if (!res.ok) throw new Error(data.detail || "查询任务状态失败")
-                            if (data.status === 'done') {
-                                alert(data.message || "处理完成")
-                                return data.result
-                            }
-                            if (data.status === 'error') throw new Error(data.error || "处理失败")
-                        } catch (e) {
-                            if (e instanceof TypeError) continue // fetch 网络错误：忽略，继续轮询
-                            throw e
-                        }
-                        if (Date.now() - start > 3 * 3600 * 1000) throw new Error("任务超时（超过 3 小时），请重试")
-                    }
-                }
+                const previewImage = (p) => { previewSrc.value = p ? `/assets/${p}` : null }
 
                 const fetchAssets = async () => {
                     try {
-                        const res = await fetch('http://127.0.0.1:8000/api/assets')
+                        const res = await fetch('/api/assets')
                         assets.value = await res.json()
-                    } catch (e) {
-                        console.error("获取数据失败:", e)
-                    }
+                    } catch (e) { console.error(e) }
                 }
 
                 const fetchShots = async () => {
                     try {
-                        const res = await fetch('http://127.0.0.1:8000/api/shots')
+                        const res = await fetch('/api/shots')
                         shots.value = await res.json()
-                    } catch (e) {
-                        console.error("获取分镜失败:", e)
-                    }
+                    } catch (e) { console.error(e) }
                 }
 
-                // characters/dialogue 存的是 JSON 列表字符串，展示前解析成可读文本
-                const fmtChars = (s) => {
-                    try {
-                        const arr = JSON.parse(s || "[]")
-                        return Array.isArray(arr) && arr.length ? arr.join("、") : "—"
-                    } catch (e) { return s || "—" }
-                }
-                const fmtDialogue = (s) => {
-                    try {
-                        const arr = JSON.parse(s || "[]")
-                        if (!Array.isArray(arr) || !arr.length) return "—"
-                        return arr.join(" / ")
-                    } catch (e) { return s || "—" }
-                }
-
-                // 资产参考图：image_path 是相对路径，经后端 /assets 静态挂载访问
-                const assetImageUrl = (p) => `http://127.0.0.1:8000/assets/${p}`
-
-                const generatingId = ref(null) // 正在出图的资产 id（按钮 Loading 态）
-
-                const generateImage = async (asset) => {
-                    if (generatingId.value !== null) return
-                    generatingId.value = asset.id
-                    try {
-                        // 同步等待 ComfyUI 出图（GPU 生成通常 1-5 分钟），完成后刷新列表展示图片
-                        const res = await fetch(`http://127.0.0.1:8000/api/assets/${asset.id}/generate-image`, { method: 'POST' })
+                const pollJob = async (jobId, label) => {
+                    while (true) {
+                        await new Promise(r => setTimeout(r, 4000))
+                        const res = await fetch(`/api/job/${jobId}`)
                         const data = await res.json()
-                        if (!res.ok) throw new Error(data.detail || "图片生成失败")
-                        alert(data.message)
-                        fetchAssets()
-                    } catch (e) {
-                        alert("图片生成失败：" + e.message)
-                    } finally {
-                        generatingId.value = null
-                    }
-                }
-
-                // ===== 一键批量生成：启动后立即返回，每 10s 自动刷新表格让图片逐行出现 =====
-                const batchRunning = ref(false)
-                let batchTimer = null
-
-                const stopBatchTimer = () => {
-                    if (batchTimer) { clearInterval(batchTimer); batchTimer = null }
-                    batchRunning.value = false
-                    progressMsg.value = ""
-                }
-
-                // 轮询 job 状态：done/error 时收尾（刷新一次 + 弹窗结果）
-                const checkBatchJob = async (jobId) => {
-                    try {
-                        const res = await fetch(`http://127.0.0.1:8000/api/job/${jobId}`)
-                        if (!res.ok) return // job 过期/不存在：继续等，表格刷新仍在工作
-                        const j = await res.json()
-                        progressMsg.value = j.progress || "批量生成进行中..."
-                        if (j.status === 'done' || j.status === 'error') {
-                            stopBatchTimer()
-                            fetchAssets()
-                            alert(j.status === 'done' ? (j.message || "批量生成完成") : ("批量生成失败：" + (j.error || "未知错误")))
-                        }
-                    } catch (e) { /* 网络抖动忽略，下个周期再来 */ }
-                }
-
-                const batchGenerateImages = async () => {
-                    if (batchRunning.value) return
-                    try {
-                        const res = await fetch('http://127.0.0.1:8000/api/assets/generate-all-images', { method: 'POST' })
-                        const data = await res.json()
-                        if (!res.ok) throw new Error(data.detail || "启动批量生成失败")
-                        alert(data.message || "批量生成任务已启动，请留意后端日志和表格刷新")
-                        batchRunning.value = true
-                        activeTab.value = 'assets'
-                        fetchAssets() // 立即刷一次
-                        const jobId = data.job_id
-                        // 每 10 秒：刷新资产表（图片逐行出现）+ 查 job 进度/收尾
-                        batchTimer = setInterval(() => {
-                            fetchAssets()
-                            if (jobId) checkBatchJob(jobId)
-                        }, 10000)
-                    } catch (e) {
-                        alert("批量生成失败：" + e.message)
-                    }
-                }
-
-                // ===== 审片详情弹窗：宏观镜头的关键帧接龙序列 =====
-                const reviewingShot = ref(null)   // 当前查看的宏观镜头（null=关闭）
-                const kfList = ref([])         // 该镜头的关键帧列表（按 sequence_no）
-                const kfLoadingId = ref(null)  // 正在重绘的关键帧 id
-
-                const openReview = async (shot) => {
-                    reviewingShot.value = shot
-                    kfList.value = []
-                    try {
-                        const res = await fetch(`http://127.0.0.1:8000/api/shots/${shot.id}/keyframes`)
-                        if (!res.ok) throw new Error((await res.json()).detail || "加载失败")
-                        kfList.value = (await res.json()).keyframes
-                    } catch (e) {
-                        alert("加载关键帧失败：" + e.message)
-                    }
-                }
-
-                const closeReview = () => {
-                    reviewingShot.value = null
-                    kfList.value = []
-                    kfLoadingId.value = null
-                }
-
-                const redrawKf = async (kf) => {
-                    if (kfLoadingId.value !== null) return
-                    kfLoadingId.value = kf.id
-                    try {
-                        // 图生图：出场人物资产标准图作垫图 + 该关键帧 image_prompt（约 1-5 分钟）
-                        const res = await fetch(`http://127.0.0.1:8000/api/keyframes/${kf.id}/generate-image`, { method: 'POST' })
-                        const data = await res.json()
-                        if (!res.ok) throw new Error(data.detail || "关键帧出图失败")
-                        kf.image_path = data.image_path  // 就地更新，大图立即显示
-                        alert(data.message + (data.reference_character ? `（垫图：${data.reference_character}）` : ''))
-                    } catch (e) {
-                        alert("关键帧出图失败：" + e.message)
-                    } finally {
-                        kfLoadingId.value = null
-                    }
-                }
-
-                const reviewKf = async (id, status) => {
-                    try {
-                        await fetch(`http://127.0.0.1:8000/api/keyframes/${id}/review`, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ status: status })
-                        })
-                        const kf = kfList.value.find(k => k.id === id)
-                        if (kf) kf.review_status = status
-                    } catch (e) {
-                        alert("关键帧审核失败！")
-                    }
-                }
-
-                // ===== 资产重置：手动修改 image_prompt / image_prompt_cn =====
-                const editAsset = ref(null)
-                const assetEditEn = ref("")
-                const assetEditCn = ref("")
-
-                const openAssetEdit = (asset) => {
-                    editAsset.value = asset
-                    assetEditEn.value = asset.image_prompt || ""
-                    assetEditCn.value = asset.image_prompt_cn || ""
-                }
-
-                const saveAssetPrompts = async () => {
-                    if (!editAsset.value) return
-                    try {
-                        const res = await fetch(`http://127.0.0.1:8000/api/assets/${editAsset.value.id}/update-prompts`, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ image_prompt: assetEditEn.value, image_prompt_cn: assetEditCn.value })
-                        })
-                        if (!res.ok) throw new Error((await res.json()).detail || "保存失败")
-                        editAsset.value = null
-                        fetchAssets()
-                    } catch (e) {
-                        alert("保存失败：" + e.message)
-                    }
-                }
-
-                // ===== 分镜重置：手动修改宏观信息 + 管理微镜头 =====
-                const editShot = ref(null)
-                const shotEditDesc = ref("")
-                const shotEditSource = ref("")
-                const shotEditDuration = ref(5)
-                const kfNewPrompt = ref("")
-                const editKfList = ref([])
-
-                const openShotEdit = async (shot) => {
-                    editShot.value = shot
-                    shotEditDesc.value = shot.visual_desc || ""
-                    shotEditSource.value = shot.source_text || ""
-                    shotEditDuration.value = shot.duration || 5
-                    kfNewPrompt.value = ""
-                    editKfList.value = []
-                    try {
-                        const res = await fetch(`http://127.0.0.1:8000/api/shots/${shot.id}/keyframes`)
-                        if (res.ok) editKfList.value = (await res.json()).keyframes
-                    } catch (e) { /* 忽略，列表留空 */ }
-                }
-
-                const closeShotEdit = () => {
-                    editShot.value = null
-                    editKfList.value = []
-                }
-
-                const saveShotInfo = async () => {
-                    if (!editShot.value) return
-                    try {
-                        const res = await fetch(`http://127.0.0.1:8000/api/shots/${editShot.value.id}/update`, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ visual_desc: shotEditDesc.value, source_text: shotEditSource.value, duration: shotEditDuration.value })
-                        })
-                        if (!res.ok) throw new Error((await res.json()).detail || "保存失败")
-                        editShot.value = null
-                        fetchShots()
-                    } catch (e) {
-                        alert("保存失败：" + e.message)
-                    }
-                }
-
-                const refreshEditKfs = async () => {
-                    if (!editShot.value) return
-                    try {
-                        const res = await fetch(`http://127.0.0.1:8000/api/shots/${editShot.value.id}/keyframes`)
-                        if (res.ok) editKfList.value = (await res.json()).keyframes
-                    } catch (e) { /* 忽略 */ }
-                }
-
-                const addKfToShot = async () => {
-                    if (!editShot.value || !kfNewPrompt.value.trim()) return
-                    try {
-                        const res = await fetch(`http://127.0.0.1:8000/api/shots/${editShot.value.id}/keyframes/add`, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ image_prompt: kfNewPrompt.value })
-                        })
-                        if (!res.ok) throw new Error((await res.json()).detail || "添加失败")
-                        alert(res.json().message)
-                        kfNewPrompt.value = ""
-                        await refreshEditKfs()
-                        fetchShots()
-                    } catch (e) {
-                        alert("添加微镜头失败：" + e.message)
-                    }
-                }
-
-                const deleteKf = async (kf) => {
-                    if (!confirm(`确定删除 KF${kf.sequence_no}？`)) return
-                    try {
-                        const res = await fetch(`http://127.0.0.1:8000/api/keyframes/${kf.id}`, { method: 'DELETE' })
-                        if (!res.ok) throw new Error((await res.json()).detail || "删除失败")
-                        await refreshEditKfs()
-                        fetchShots()
-                    } catch (e) {
-                        alert("删除微镜头失败：" + e.message)
-                    }
-                }
-
-                // ===== 关键帧微调 Prompt（审片弹窗内）=====
-                const kfTuningId = ref(null)
-                const kfTuneText = ref("")
-
-                const startTune = (kf) => {
-                    kfTuningId.value = kf.id
-                    kfTuneText.value = kf.image_prompt || ""
-                }
-
-                const cancelTune = () => {
-                    kfTuningId.value = null
-                    kfTuneText.value = ""
-                }
-
-                const saveKfPrompt = async (kf) => {
-                    try {
-                        const res = await fetch(`http://127.0.0.1:8000/api/keyframes/${kf.id}/update`, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ image_prompt: kfTuneText.value })
-                        })
-                        if (!res.ok) throw new Error((await res.json()).detail || "保存失败")
-                        kf.image_prompt = kfTuneText.value.trim()
-                        cancelTune()
-                    } catch (e) {
-                        alert("微调 Prompt 保存失败：" + e.message)
-                    }
-                }
-
-                const review = async (id, status) => {
-                    try {
-                        await fetch(`http://127.0.0.1:8000/api/assets/${id}/review`, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ status: status })
-                        })
-                        fetchAssets()
-                    } catch (e) {
-                        alert("审核失败！")
-                    }
-                }
-
-                const reviewShot = async (id, status) => {
-                    try {
-                        await fetch(`http://127.0.0.1:8000/api/shots/${id}/review`, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ status: status })
-                        })
-                        fetchShots()
-                    } catch (e) {
-                        alert("分镜审核失败！")
+                        if (data.progress) progressMsg.value = `${label}：${data.progress}`
+                        if (data.status === 'done') { alert(data.message); return data.result; }
+                        if (data.status === 'error') throw new Error(data.error || "处理失败")
                     }
                 }
 
@@ -660,20 +177,25 @@
                     isExtracting.value = true
                     progressMsg.value = "正在提交任务..."
                     try {
-                        // 后端立即返回 job_id，随后轮询进度（长任务不再占用同一条连接）
-                        const res = await fetch('http://127.0.0.1:8000/api/generate-assets', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
+                        const res = await fetch('/api/generate-assets', {
+                            method: 'POST', headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ novel_text: novelText.value })
                         })
-                        const data = await res.json()
+                        
+                        // 关键：先读文本，如果后端返回了 HTML 错误页，我们能直接看到
+                        const text = await res.text()
+                        let data
+                        try {
+                            data = JSON.parse(text)
+                        } catch (err) {
+                            throw new Error(`后端返回了非 JSON 格式（HTTP ${res.status}）：\n${text.substring(0, 200)}`)
+                        }
                         if (!res.ok) throw new Error(data.detail || "启动提取失败")
+                        
                         await pollJob(data.job_id, '提取资产')
-                        novelText.value = ""
-                        activeTab.value = 'assets' // 生成完成自动切到资产页签
-                        fetchAssets() // 任务完成后立即刷新列表
-                    } catch (e) {
-                        alert("提取失败：" + e.message)
+                        fetchAssets()
+                    } catch (e) { 
+                        alert("提取失败：" + e.message) 
                     } finally {
                         isExtracting.value = false
                         progressMsg.value = ""
@@ -685,32 +207,88 @@
                     isStoryboarding.value = true
                     progressMsg.value = "正在提交任务..."
                     try {
-                        // 后端立即返回 job_id，随后轮询进度；重新生成会覆盖旧分镜
-                        const res = await fetch('http://127.0.0.1:8000/api/generate-storyboard', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
+                        const res = await fetch('/api/generate-storyboard', {
+                            method: 'POST', headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ novel_text: novelText.value })
                         })
-                        const data = await res.json()
+                        
+                        const text = await res.text()
+                        let data
+                        try {
+                            data = JSON.parse(text)
+                        } catch (err) {
+                            throw new Error(`后端返回了非 JSON 格式（HTTP ${res.status}）：\n${text.substring(0, 200)}`)
+                        }
                         if (!res.ok) throw new Error(data.detail || "启动分镜生成失败")
+                        
                         await pollJob(data.job_id, '生成分镜')
-                        novelText.value = ""
-                        activeTab.value = 'shots' // 生成完成自动切到分镜页签
-                        fetchShots() // 任务完成后立即刷新分镜列表
-                    } catch (e) {
-                        alert("分镜生成失败：" + e.message)
+                        fetchShots()
+                    } catch (e) { 
+                        alert("分镜生成失败：" + e.message) 
                     } finally {
                         isStoryboarding.value = false
                         progressMsg.value = ""
                     }
                 }
 
-                onMounted(() => {
-                    fetchAssets()
-                    fetchShots()
-                })
+                const generateImage = async (asset) => {
+                    if (generatingId.value !== null) return
+                    generatingId.value = asset.id
+                    try {
+                        const res = await fetch(`/api/assets/${asset.id}/generate-image`, {
+                            method: 'POST', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ global_style: globalStyle.value })
+                        })
+                        const data = await res.json()
+                        if (!res.ok) throw new Error(data.detail)
+                        fetchAssets()
+                    } catch (e) { alert("图片生成失败：" + e.message) } 
+                    finally { generatingId.value = null }
+                }
 
-                return { assets, shots, novelText, isExtracting, isStoryboarding, activeTab, progressMsg, generatingId, batchRunning, reviewingShot, kfList, kfLoadingId, editAsset, assetEditEn, assetEditCn, openAssetEdit, saveAssetPrompts, editShot, shotEditDesc, shotEditSource, shotEditDuration, kfNewPrompt, editKfList, openShotEdit, closeShotEdit, saveShotInfo, addKfToShot, deleteKf, kfTuningId, kfTuneText, startTune, cancelTune, saveKfPrompt, review, reviewShot, openReview, closeReview, redrawKf, reviewKf, extractAssets, generateStoryboard, batchGenerateImages, fmtChars, fmtDialogue, assetImageUrl, generateImage }
+                const openAssetEdit = (asset) => {
+                    editingAsset.value = asset
+                    editForm.value = {
+                        asset_type: asset.asset_type || "",
+                        name: asset.name || "",
+                        description: asset.description || "",
+                        image_prompt: asset.image_prompt || ""
+                    }
+                }
+                const saveAssetEdit = async () => {
+                    if (!editingAsset.value) return
+                    try {
+                        const res = await fetch(`/api/assets/${editingAsset.value.id}/update`, {
+                            method: 'POST', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(editForm.value)
+                        })
+                        const data = await res.json()
+                        if (!res.ok) throw new Error(data.detail || "更新失败")
+                        await fetchAssets()
+                        editingAsset.value = null
+                        alert("资产已更新")
+                    } catch (e) { alert("更新失败：" + e.message) }
+                }
+                const generateAllAssets = async () => {
+                    if (batchRunning.value) return
+                    batchRunning.value = true
+                    try {
+                        const res = await fetch('/api/assets/generate-all-images', {
+                            method: 'POST', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ global_style: globalStyle.value })
+                        })
+                        const data = await res.json()
+                        if (!res.ok) throw new Error(data.detail || "启动失败")
+                        alert("批量生成任务已启动，请等待后台逐张生成，稍后刷新表格查看。")
+                    } catch (e) { alert("批量生成启动失败：" + e.message) }
+                    finally { batchRunning.value = false }
+                }
+                const openShotEdit = (shot) => { alert("分镜重置功能开发中") }
+                const openReview = (shot) => { reviewingShot.value = shot }
+
+                onMounted(() => { fetchAssets(); fetchShots(); })
+
+                return { assets, shots, novelText, isExtracting, isStoryboarding, activeTab, progressMsg, generatingId, batchRunning, reviewingShot, previewSrc, globalStyle, editingAsset, editForm, previewImage, fetchAssets, extractAssets, generateStoryboard, generateImage, generateAllAssets, openAssetEdit, saveAssetEdit, openShotEdit, openReview }
             }
         }).mount('#app')
     </script>

@@ -14,8 +14,9 @@
 
 ## 🛠️ 环境准备
 - 本地 Conda 环境：`.conda` (Python 3.10)
-- ComfyUI 服务：`http://127.0.0.1:8188`
-- Llama.cpp 服务：`http://127.0.0.1:8089/v1`
+- COMFYUI_URL=http://comfyui:8188
+- LLM_URL=http://llamacpp-deepseek:8080/v1
+- VL_URL=http://llamacpp-qwen-vl:8080/v1
 
 
 # 重建前端
@@ -24,3 +25,6 @@ docker compose up -d --build director-frontend
 docker compose up -d --build director-backend
 
 docker compose up -d --build director-backend && docker compose up -d --build director-frontend
+
+
+docker compose --profile manual up -d llamacpp-deepseek

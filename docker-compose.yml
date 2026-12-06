@@ -29,7 +29,7 @@ services:
     environment:
       - DATABASE_URL=postgresql://director:director_pass@director-db:5432/director_db
       - COMFYUI_URL=http://comfyui:8188
-      - LLM_URL=http://llamacpp-qwen:8080/v1
+      - LLM_URL=http://llamacpp-deepseek:8080/v1
       - VL_URL=http://llamacpp-qwen-vl:8080/v1
       - PYTHONUNBUFFERED=1
     volumes:
@@ -183,7 +183,7 @@ services:
       - short_drama_net
 
 
-  # 9. 视觉审查大模型
+  # 8. 视觉审查大模型
   llamacpp-qwen-vl:
     image: proxy.vvvv.ee/kyuz0/amd-strix-halo-toolboxes:rocm-10.0-rocmfpx
     container_name: llamacpp-qwen-vl
@@ -233,6 +233,46 @@ services:
       - short_drama_net
     security_opt:
       - seccomp=unconfined
+
+
+  # 9. 超大模型 (DeepSeek-V4-Flash) - 专属备用端口 8093
+  llamacpp-deepseek:
+    image: ghcr.nju.edu.cn/ggml-org/llama.cpp:server-rocm
+    container_name: llamacpp-deepseek
+    profiles: ["manual"]
+    restart: unless-stopped
+    ports:
+      - "8093:8080"
+    volumes:
+      - /home/data/llama-models:/models:ro
+    environment:
+      - GGML_HIPBLAS=on
+      - LLAMA_SET_ROWS=1
+      - ROCBLAS_USE_HIPBLASLT=1
+      - HSA_ENABLE_SDMA=0
+      - HSA_OVERRIDE_GFX_VERSION=11.0.0
+    command: >-
+      -m /models/DeepSeek-V4-Flash-0731-UD-IQ3_XXS-00001-of-00004.gguf
+      --host 0.0.0.0
+      --port 8080
+      --jinja
+      --flash-attn on
+      -ngl 99
+      --threads 16
+      --threads-batch 32
+      --parallel 1
+      --n-predict 16384
+      --batch-size 2048
+      --ubatch-size 256
+      --ctx-size 262144
+      --cache-type-k q8_0
+      --cache-type-v q8_0
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    networks:
+      - short_drama_net
+
 
 volumes:
   director-db-data:
