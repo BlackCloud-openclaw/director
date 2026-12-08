@@ -118,6 +118,34 @@
                 </div>
             </div>
         </div>
+
+        <!-- 分镜编辑弹窗（重置/编辑） -->
+        <div v-if="editingShot" class="fixed inset-0 z-[60] bg-black/80 flex items-center justify-center p-4" @click.self="editingShot = null">
+            <div class="bg-[#1e1e1e] border border-gray-700 rounded-lg w-full max-w-2xl p-6 shadow-2xl">
+                <div class="flex justify-between items-center mb-4">
+                    <h3 class="text-xl font-bold text-white">✏️ 重置/编辑分镜 · {{ editingShot.shot_no }}</h3>
+                    <button @click="editingShot = null" class="text-gray-400 hover:text-white text-2xl">✕</button>
+                </div>
+                <div class="space-y-3">
+                    <div>
+                        <label class="block text-sm text-gray-400 mb-1">画面描述 (visual_desc)</label>
+                        <textarea v-model="shotEditForm.visual_desc" rows="3" class="w-full bg-[#121212] text-gray-300 border border-gray-700 rounded p-2 focus:outline-none focus:border-blue-500"></textarea>
+                    </div>
+                    <div>
+                        <label class="block text-sm text-gray-400 mb-1">原著文本 (source_text)</label>
+                        <textarea v-model="shotEditForm.source_text" rows="3" class="w-full bg-[#121212] text-gray-300 border border-gray-700 rounded p-2 focus:outline-none focus:border-blue-500"></textarea>
+                    </div>
+                    <div>
+                        <label class="block text-sm text-gray-400 mb-1">预估时长（秒）</label>
+                        <input v-model.number="shotEditForm.duration" type="number" min="1" max="60" class="w-32 bg-[#121212] text-gray-300 border border-gray-700 rounded p-2 focus:outline-none focus:border-blue-500">
+                    </div>
+                </div>
+                <div class="flex justify-end gap-3 mt-5">
+                    <button @click="editingShot = null" class="px-4 py-2 bg-gray-600 hover:bg-gray-500 text-white rounded">取消</button>
+                    <button @click="saveShotEdit" class="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded">保存修改</button>
+                </div>
+            </div>
+        </div>
     </div>
 
     <!-- 按顺序引入组件 -->
@@ -328,12 +356,35 @@
                     } catch (e) { alert("批量生成启动失败：" + e.message) }
                     finally { batchRunning.value = false }
                 }
-                const openShotEdit = (shot) => { alert("分镜重置功能开发中") }
+                const editingShot = ref(null)
+                const shotEditForm = ref({ visual_desc: "", source_text: "", duration: 5 })
+                const openShotEdit = (shot) => {
+                    editingShot.value = shot
+                    shotEditForm.value = {
+                        visual_desc: shot.visual_desc || "",
+                        source_text: shot.source_text || "",
+                        duration: shot.duration || 5
+                    }
+                }
+                const saveShotEdit = async () => {
+                    if (!editingShot.value) return
+                    try {
+                        const res = await fetch(`/api/shots/${editingShot.value.id}/update`, {
+                            method: 'POST', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(shotEditForm.value)
+                        })
+                        const data = await res.json()
+                        if (!res.ok) throw new Error(data.detail || "更新失败")
+                        await fetchShots()
+                        editingShot.value = null
+                        alert("分镜已更新")
+                    } catch (e) { alert("更新失败：" + e.message) }
+                }
                 const openReview = (shot) => { reviewingShot.value = shot }
 
                 onMounted(() => { fetchConfig(); fetchAssets(); fetchShots(); })
 
-                return { projectName, assets, shots, novelText, isExtracting, isStoryboarding, activeTab, progressMsg, generatingId, batchRunning, reviewingShot, previewSrc, globalStyle, editingAsset, editForm, currentJobId, cancelCurrentJob, previewImage, fetchAssets, fetchShots, extractAssets, generateStoryboard, generateImage, generateAllAssets, openAssetEdit, saveAssetEdit, openShotEdit, openReview, setAssetReview }
+                return { projectName, assets, shots, novelText, isExtracting, isStoryboarding, activeTab, progressMsg, generatingId, batchRunning, reviewingShot, previewSrc, globalStyle, editingAsset, editForm, editingShot, shotEditForm, currentJobId, cancelCurrentJob, previewImage, fetchAssets, fetchShots, extractAssets, generateStoryboard, generateImage, generateAllAssets, openAssetEdit, saveAssetEdit, openShotEdit, saveShotEdit, openReview, setAssetReview }
             }
         }).mount('#app')
     </script>

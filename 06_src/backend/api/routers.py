@@ -11,7 +11,7 @@ import config
 from database import SessionLocal, Asset, AssetVariant, Shot, Keyframe, VideoSegment
 from models.schemas import (
     ReviewRequest, NovelInput, AssetMergeRequest, AssetDeleteRequest, AssetUpdate,
-    GenerateRequest, GcOrphansRequest,
+    GenerateRequest, GcOrphansRequest, ShotUpdate, KeyframePromptUpdate,
     VALID_REVIEW_STATUSES,
 )
 from services.jobs import _new_job, _job_update, _run_job, get_job_dict, request_cancel, is_cancelled
@@ -297,6 +297,23 @@ def get_shots():
         return [shot_to_dict(s, keyframe_count=counts.get(s.id, 0)) for s in rows]
     finally: db.close()
 
+@router.post("/api/shots/{shot_id}/update")
+def update_shot_info(shot_id: int, data: ShotUpdate):
+    """重置/手动修改分镜信息（画面描述、原著文本、时长）。exclude_unset：只改显式传入的字段。"""
+    payload = data.model_dump(exclude_unset=True)
+    db = SessionLocal()
+    try:
+        shot = db.get(Shot, shot_id)
+        if not shot:
+            raise HTTPException(status_code=404, detail="分镜不存在")
+        if "visual_desc" in payload: shot.visual_desc = str(payload["visual_desc"]).strip()[:2000]
+        if "source_text" in payload: shot.source_text = str(payload["source_text"]).strip()[:5000]
+        if "duration" in payload: shot.duration = max(1, min(60, int(payload["duration"])))
+        db.commit()
+    finally:
+        db.close()
+    return {"message": "分镜信息已更新"}
+
 @router.get("/api/shots/{shot_id}/keyframes")
 def get_shot_keyframes(shot_id: int):
     db = SessionLocal()
@@ -306,6 +323,23 @@ def get_shot_keyframes(shot_id: int):
         kfs = db.query(Keyframe).filter(Keyframe.shot_id == shot_id).order_by(Keyframe.sequence_no.asc()).all()
         return {"shot": shot_to_dict(shot), "keyframes": [keyframe_to_dict(k) for k in kfs]}
     finally: db.close()
+
+@router.post("/api/keyframes/{keyframe_id}/update")
+def update_keyframe_prompt(keyframe_id: int, data: KeyframePromptUpdate):
+    """手动修正关键帧提示词（导演把控）。exclude_unset：只改显式传入的字段。"""
+    payload = data.model_dump(exclude_unset=True)
+    db = SessionLocal()
+    try:
+        kf = db.get(Keyframe, keyframe_id)
+        if not kf:
+            raise HTTPException(status_code=404, detail="关键帧不存在")
+        if "image_prompt" in payload: kf.image_prompt = str(payload["image_prompt"]).strip()[:2000]
+        if "image_prompt_cn" in payload: kf.image_prompt_cn = str(payload["image_prompt_cn"]).strip()[:1000]
+        if payload.get("is_continuous") is not None: kf.is_continuous = bool(payload["is_continuous"])
+        db.commit()
+    finally:
+        db.close()
+    return {"message": "关键帧信息已更新"}
 
 def _run_single_keyframe_job(jid: str, keyframe_id: int, global_style: str):
     db = SessionLocal()
@@ -390,9 +424,63 @@ def get_shot_video_segments(shot_id: int):
     try:
         shot = db.get(Shot, shot_id)
         if not shot: raise HTTPException(status_code=404, detail="分镜不存在")
-        segs = db.query(VideoSegment).filter(VideoSegment.shot_id == shot_id).all()
-        return {"shot": shot_to_dict(shot), "video_segments": [video_segment_to_dict(v) for v in segs]}
+        # 按起始帧排序保证展示顺序稳定；附带首尾帧号供前端显示 "KF12→KF13"
+        segs = db.query(VideoSegment).filter(VideoSegment.shot_id == shot_id)\
+                 .order_by(VideoSegment.start_frame_id.asc()).all()
+        kf_seq = {k.id: k.sequence_no for k in db.query(Keyframe).filter(Keyframe.shot_id == shot_id).all()}
+        out = []
+        for v in segs:
+            d = video_segment_to_dict(v)
+            d["start_frame_no"] = kf_seq.get(v.start_frame_id)
+            d["end_frame_no"] = kf_seq.get(v.end_frame_id)
+            out.append(d)
+        return {"shot": shot_to_dict(shot), "video_segments": out}
     finally: db.close()
+
+def _run_single_video_job(jid: str, segment_id: int):
+    """单段视频重绘：原地更新 video_path 并重置审核状态（内容已变，需重新审）。"""
+    db = SessionLocal()
+    try:
+        seg = db.get(VideoSegment, segment_id)
+        if not seg:
+            _job_update(jid, status="error", error="视频片段不存在"); return
+        shot = db.get(Shot, seg.shot_id)
+        start_kf = db.get(Keyframe, seg.start_frame_id)
+        end_kf = db.get(Keyframe, seg.end_frame_id)
+    finally:
+        db.close()
+    if not (shot and start_kf and end_kf):
+        _job_update(jid, status="error", error="片段关联的镜头或关键帧缺失，无法重绘")
+        return
+    try:
+        rel = _generate_video_segment(shot, start_kf, end_kf)
+        db = SessionLocal()
+        try:
+            seg = db.get(VideoSegment, segment_id)
+            if seg:
+                seg.video_path = rel
+                seg.review_status = "pending"
+                db.commit()
+        finally:
+            db.close()
+        _job_update(jid, status="done", progress="完成", message="视频片段重绘完成",
+                    result={"video_path": rel})
+    except Exception as e:
+        logger.exception("视频段 #%s 重绘失败", segment_id)
+        _job_update(jid, status="error", error=f"视频重绘失败: {e}")
+
+@router.post("/api/video_segments/{segment_id}/regenerate")
+def regenerate_video_segment(segment_id: int, background_tasks: BackgroundTasks):
+    """单段重绘：只重新渲染这一对首尾帧，不影响其它片段（批量任务的重试入口）。"""
+    db = SessionLocal()
+    try:
+        seg = db.get(VideoSegment, segment_id)
+        if not seg: raise HTTPException(status_code=404, detail="视频片段不存在")
+    finally:
+        db.close()
+    jid = _new_job("regenerate_video")
+    background_tasks.add_task(_run_single_video_job, jid, segment_id)
+    return {"message": "视频重绘任务已启动", "job_id": jid}
 
 def run_video_batch(jid: str, shot_id: int):
     global _VIDEO_BATCH_RUNNING
@@ -402,14 +490,22 @@ def run_video_batch(jid: str, shot_id: int):
             shot = db.get(Shot, shot_id)
             if not shot: _job_update(jid, status="error", error="分镜不存在"); return
             kfs = db.query(Keyframe).filter(Keyframe.shot_id == shot_id).order_by(Keyframe.sequence_no.asc()).all()
+            # 已有成片的帧对直接跳过：重复点击"生成视频"不会重复渲染、不产生重复行与孤儿文件
+            existing_pairs = {(s.start_frame_id, s.end_frame_id)
+                              for s in db.query(VideoSegment).filter(VideoSegment.shot_id == shot_id).all()}
         finally: db.close()
         if len(kfs) < 2: _job_update(jid, status="error", error="关键帧少于2张，无法生成"); return
 
         pairs = []
+        skipped = 0
         for i in range(len(kfs) - 1):
             sk, ek = kfs[i], kfs[i + 1]
             cont = bool(ek.is_continuous) if ek.is_continuous is not None else True
-            if cont: pairs.append({"start": sk, "end": ek})
+            if not cont: continue
+            if (sk.id, ek.id) in existing_pairs:
+                skipped += 1
+                continue
+            pairs.append({"start": sk, "end": ek})
 
         ok, failed = [], []
         for idx, p in enumerate(pairs):
@@ -431,7 +527,8 @@ def run_video_batch(jid: str, shot_id: int):
                 logger.exception("视频段 KF%s-KF%s 生成失败", p["start"].sequence_no, p["end"].sequence_no)
         msg = f"视频生成完成：成功 {len(ok)} 段"
         if failed: msg += f"，失败 {len(failed)} 段"
-        _job_update(jid, status="done", message=msg, progress="", result={"ok": ok, "failed": failed})
+        if skipped: msg += f"，跳过已有 {skipped} 段"
+        _job_update(jid, status="done", message=msg, progress="", result={"ok": ok, "failed": failed, "skipped": skipped})
     finally:
         with _VIDEO_BATCH_LOCK: _VIDEO_BATCH_RUNNING = False
 

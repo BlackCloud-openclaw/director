@@ -39,6 +39,13 @@ Schema 演进统一走 `06_src/backend/db_migrations.py`（版本化、幂等、
 - 所有长任务（提取/分镜/批量出图/单图/视频）均为异步 job：`POST` 返回 `job_id`，轮询 `GET /api/job/{id}`；
   支持 `POST /api/job/{id}/cancel` 协作式取消。任务状态持久化在 `jobs` 表，重启后可查历史。
 - 审核闭环：`POST /api/{assets|shots|keyframes|video_segments}/{id}/review`，body `{"status": "approved|rejected|pending"}`。
+- 手动修正：`POST /api/assets/{id}/update`（名称/类型/描述/提示词）、`POST /api/shots/{id}/update`（画面描述/原著文本/时长）、
+  `POST /api/keyframes/{id}/update`（英/中文提示词），只更新显式传入的字段；前端"重置/✏️"按钮即此入口。
+  关键帧卡片支持改完 prompt 直接单张重出（`POST /api/keyframes/{id}/generate-image`）。
+- 视频片段：`POST /api/shots/{id}/generate-videos` 按相邻关键帧对（`is_continuous=true`）首尾帧接龙生成；
+  **重复执行会自动跳过已有成片的帧对**，只补缺失/失败段，不产生重复记录。审片弹窗内可看进度、取消、逐段审核。
+  关键帧卡片可切换"连续/硬切"标记（`POST /api/keyframes/{id}/update` 传 `is_continuous`），硬切帧对不参与视频接龙。
+  单段重绘：`POST /api/video_segments/{id}/regenerate`（原地更新路径并重置为待审）。
 - 所有 ComfyUI 生成经全局 GPU 串行闸门排队，避免并发打爆显存。
 - 孤儿文件清理：`POST /api/maintenance/gc-orphans`，默认 `{"dry_run": true}` 只演练；
   确认后用 `{"dry_run": false, "older_than_days": 7}` 执行。

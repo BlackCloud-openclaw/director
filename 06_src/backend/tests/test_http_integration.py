@@ -19,9 +19,10 @@ def seeded():
         shot = Shot(project_name="测试项目", shot_no="S001", visual_desc="破庙内景")
         db.add_all([asset, shot])
         db.flush()
-        db.add(Keyframe(shot_id=shot.id, sequence_no=1, image_prompt="p1"))
+        kf = Keyframe(shot_id=shot.id, sequence_no=1, image_prompt="p1", image_prompt_cn="第一帧")
+        db.add(kf)
         db.commit()
-        yield {"asset_id": asset.id, "shot_id": shot.id}
+        yield {"asset_id": asset.id, "shot_id": shot.id, "kf_id": kf.id}
     finally:
         db.close()
 
@@ -74,3 +75,82 @@ def test_shot_keyframes_and_segments(seeded):
 def test_job_404():
     r = client.get("/api/job/nonexistent")
     assert r.status_code == 404
+
+
+def test_regenerate_missing_segment_404(seeded):
+    r = client.post("/api/video_segments/999999/regenerate")
+    assert r.status_code == 404
+
+
+def test_shot_update_partial_and_clamp(seeded):
+    sid = seeded["shot_id"]
+    r = client.post(f"/api/shots/{sid}/update", json={"visual_desc": " 新描述 "})
+    assert r.status_code == 200
+
+    from database import Shot as _Shot
+    db = SessionLocal()
+    try:
+        s = db.get(_Shot, sid)
+        assert s.visual_desc == "新描述"     # 已 strip
+        assert s.duration == 5               # 未传字段不动
+    finally:
+        db.close()
+
+    r = client.post(f"/api/shots/{sid}/update", json={"duration": 999})
+    assert r.status_code == 200
+    db = SessionLocal()
+    try:
+        s = db.get(_Shot, sid)
+        assert s.duration == 60              # 上限钳制
+        assert s.visual_desc == "新描述"     # 仍不受影响
+    finally:
+        db.close()
+
+
+def test_shot_update_404(seeded):
+    r = client.post("/api/shots/999999/update", json={"visual_desc": "x"})
+    assert r.status_code == 404
+
+
+def test_keyframe_prompt_update_partial(seeded):
+    kid = seeded["kf_id"]
+    r = client.post(f"/api/keyframes/{kid}/update", json={"image_prompt": " refined prompt "})
+    assert r.status_code == 200
+
+    from database import Keyframe as _Keyframe
+    db = SessionLocal()
+    try:
+        kf = db.get(_Keyframe, kid)
+        assert kf.image_prompt == "refined prompt"   # 已 strip
+        assert kf.image_prompt_cn == "第一帧"         # 未传字段不动
+    finally:
+        db.close()
+
+
+def test_keyframe_prompt_update_404(seeded):
+    r = client.post("/api/keyframes/999999/update", json={"image_prompt": "x"})
+    assert r.status_code == 404
+
+
+def test_keyframe_is_continuous_toggle(seeded):
+    kid = seeded["kf_id"]
+    r = client.post(f"/api/keyframes/{kid}/update", json={"is_continuous": False})
+    assert r.status_code == 200
+
+    from database import Keyframe as _Keyframe
+    db = SessionLocal()
+    try:
+        kf = db.get(_Keyframe, kid)
+        assert kf.is_continuous is False
+    finally:
+        db.close()
+
+    # null / 未传 均不修改
+    r = client.post(f"/api/keyframes/{kid}/update", json={})
+    assert r.status_code == 200
+    db = SessionLocal()
+    try:
+        kf = db.get(_Keyframe, kid)
+        assert kf.is_continuous is False
+    finally:
+        db.close()

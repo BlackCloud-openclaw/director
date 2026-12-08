@@ -2,7 +2,9 @@ window.ReviewModal = {
     props: ['shot', 'globalStyle'],
     emits: ['close', 'preview', 'shot-reviewed'],
     data() {
-        return { kfList: [], videoSegments: [], loading: false, batchRunning: false, batchTimer: null }
+        return { kfList: [], videoSegments: [], loading: false, batchRunning: false, batchTimer: null,
+                 videoJobId: null, videoProgress: "", videoTimer: null,
+                 editingKfId: null, kfEditForm: { image_prompt: "", image_prompt_cn: "" } }
     },
     watch: {
         shot: {
@@ -51,11 +53,117 @@ window.ReviewModal = {
             } catch (e) { alert("审核失败：" + e.message) }
         },
         async generateVideos() {
+            if (this.videoJobId) return
             try {
                 const res = await fetch(`/api/shots/${this.shot.id}/generate-videos`, { method: 'POST' })
-                if (!res.ok) throw new Error("启动失败")
-                alert("视频生成任务已启动，请耐心等待后台渲染，稍后刷新页面查看。")
-            } catch (e) { alert(e.message) }
+                const data = await res.json()
+                if (!res.ok) throw new Error(data.detail || "启动失败")
+                // 接入 job 轮询：实时进度、可取消、完成后自动刷新片段列表
+                this.videoJobId = data.job_id
+                this.videoProgress = "视频任务已启动..."
+                this.startVideoPolling()
+            } catch (e) { alert("视频生成启动失败：" + e.message) }
+        },
+        startVideoPolling() {
+            if (this.videoTimer) clearInterval(this.videoTimer)
+            const check = async () => {
+                if (!this.videoJobId || !this.shot) return
+                try {
+                    const res = await fetch(`/api/job/${this.videoJobId}`)
+                    const data = await res.json()
+                    this.videoProgress = data.progress || ""
+                    if (data.status === 'done' || data.status === 'error' || data.status === 'cancelled') {
+                        this.stopVideoPolling()
+                        alert(data.message || data.error || "视频任务结束")
+                        this.loadData(this.shot.id)
+                    }
+                } catch (e) { console.error("轮询视频任务失败:", e) }
+            }
+            check()
+            this.videoTimer = setInterval(check, 4000)
+        },
+        stopVideoPolling() {
+            if (this.videoTimer) clearInterval(this.videoTimer)
+            this.videoTimer = null
+            this.videoJobId = null
+            this.videoProgress = ""
+        },
+        async cancelVideoJob() {
+            if (!this.videoJobId) return
+            try {
+                const res = await fetch(`/api/job/${this.videoJobId}/cancel`, { method: 'POST' })
+                if (!res.ok) { const d = await res.json(); throw new Error(d.detail || "取消失败") }
+                this.videoProgress = "已请求取消，等待当前片段渲染结束..."
+            } catch (e) { alert("取消失败：" + e.message) }
+        },
+        async reviewSegment(v, status) {
+            try {
+                const res = await fetch(`/api/video_segments/${v.id}/review`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ status })
+                })
+                const data = await res.json()
+                if (!res.ok) throw new Error(data.detail || "审核失败")
+                v.review_status = status
+            } catch (e) { alert("审核失败：" + e.message) }
+        },
+        async regenerateSegment(v) {
+            if (this.videoJobId) return
+            try {
+                const res = await fetch(`/api/video_segments/${v.id}/regenerate`, { method: 'POST' })
+                const data = await res.json()
+                if (!res.ok) throw new Error(data.detail || "启动失败")
+                // 复用视频任务轮询：进度、取消、完成后自动刷新
+                this.videoJobId = data.job_id
+                this.videoProgress = `正在重绘片段 KF${v.start_frame_no ?? '?'}→KF${v.end_frame_no ?? '?'}...`
+                this.startVideoPolling()
+            } catch (e) { alert("重绘启动失败：" + e.message) }
+        },
+        startKfEdit(kf) {
+            this.editingKfId = kf.id
+            this.kfEditForm = { image_prompt: kf.image_prompt || "", image_prompt_cn: kf.image_prompt_cn || "" }
+        },
+        cancelKfEdit() { this.editingKfId = null },
+        async saveKfEdit(kf) {
+            try {
+                const res = await fetch(`/api/keyframes/${kf.id}/update`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(this.kfEditForm)
+                })
+                const data = await res.json()
+                if (!res.ok) throw new Error(data.detail || "保存失败")
+                kf.image_prompt = this.kfEditForm.image_prompt
+                kf.image_prompt_cn = this.kfEditForm.image_prompt_cn
+                this.editingKfId = null
+            } catch (e) { alert("保存失败：" + e.message) }
+        },
+        async generateKfImage(kf) {
+            if (this.videoJobId) return
+            try {
+                const res = await fetch(`/api/keyframes/${kf.id}/generate-image`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ global_style: this.globalStyle || "" })
+                })
+                const data = await res.json()
+                if (!res.ok) throw new Error(data.detail || "启动失败")
+                // 复用统一 job 轮询（进度/取消/完成刷新）
+                this.videoJobId = data.job_id
+                this.videoProgress = `正在生成关键帧 KF${kf.sequence_no}...`
+                this.startVideoPolling()
+            } catch (e) { alert("出图启动失败：" + e.message) }
+        },
+        async toggleContinuous(kf) {
+            // 切换"与上一帧动作连续 / 硬切转场"：决定视频接龙是否为该帧对生成片段
+            const next = !(kf.is_continuous !== false)
+            try {
+                const res = await fetch(`/api/keyframes/${kf.id}/update`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ is_continuous: next })
+                })
+                const data = await res.json()
+                if (!res.ok) throw new Error(data.detail || "切换失败")
+                kf.is_continuous = next
+            } catch (e) { alert("切换失败：" + e.message) }
         },
         async batchRedrawAll() {
             if (this.batchRunning) return
@@ -99,6 +207,7 @@ window.ReviewModal = {
     },
     beforeUnmount() {
         if (this.batchTimer) clearInterval(this.batchTimer)
+        this.stopVideoPolling()
     },
     template: `
         <div v-if="shot" class="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" @click.self="$emit('close')">
@@ -112,7 +221,7 @@ window.ReviewModal = {
                         <button @click="reviewShot('approved')" class="bg-green-700 hover:bg-green-600 text-white px-4 py-2 rounded font-bold text-sm">✅ 镜头通过</button>
                         <button @click="reviewShot('rejected')" class="bg-red-700 hover:bg-red-600 text-white px-4 py-2 rounded font-bold text-sm">❌ 镜头驳回</button>
                         <button @click="batchRedrawAll" :disabled="batchRunning" class="bg-amber-600 hover:bg-amber-500 disabled:bg-gray-600 text-white px-4 py-2 rounded font-bold text-sm">⚡ 批量生成当前镜头关键帧</button>
-                        <button @click="generateVideos" class="bg-blue-600 text-white px-4 py-2 rounded font-bold text-sm">🎬 生成当前镜头视频</button>
+                        <button @click="generateVideos" :disabled="videoJobId" class="bg-blue-600 hover:bg-blue-500 disabled:bg-gray-600 text-white px-4 py-2 rounded font-bold text-sm">🎬 生成当前镜头视频</button>
                         <button @click="$emit('close')" class="text-gray-400 hover:text-white px-2 text-2xl">✕</button>
                     </div>
                 </div>
@@ -123,28 +232,59 @@ window.ReviewModal = {
                         <div v-for="kf in kfList" :key="kf.id" style="min-width: 300px; background: #111; padding: 10px; border-radius: 8px;">
                             <div class="flex justify-between items-center mb-2">
                                 <p class="text-teal-400 font-bold">KF{{ kf.sequence_no }}</p>
-                                <span v-if="kf.review_status === 'approved'" class="bg-green-900 text-green-300 text-xs px-1.5 py-0.5 rounded">通过</span>
-                                <span v-else-if="kf.review_status === 'rejected'" class="bg-red-900 text-red-300 text-xs px-1.5 py-0.5 rounded">驳回</span>
+                                <div class="flex gap-1 items-center">
+                                    <button @click="toggleContinuous(kf)"
+                                            class="text-xs px-1.5 py-0.5 rounded"
+                                            :class="kf.is_continuous !== false ? 'bg-teal-900 text-teal-300' : 'bg-orange-900 text-orange-300'"
+                                            :title="kf.is_continuous !== false ? '与上一帧动作连续，参与视频接龙；点击标记为硬切/转场' : '硬切/转场：不与此前帧生成视频；点击恢复连续'">{{ kf.is_continuous !== false ? '连续' : '硬切' }}</button>
+                                    <span v-if="kf.review_status === 'approved'" class="bg-green-900 text-green-300 text-xs px-1.5 py-0.5 rounded">通过</span>
+                                    <span v-else-if="kf.review_status === 'rejected'" class="bg-red-900 text-red-300 text-xs px-1.5 py-0.5 rounded">驳回</span>
+                                    <button @click="startKfEdit(kf)" class="text-gray-400 hover:text-white text-sm" title="编辑 Prompt">✏️</button>
+                                </div>
                             </div>
                             <div class="flex gap-1 mb-2">
                                 <button @click="reviewKf(kf, 'approved')" class="flex-1 bg-green-800 hover:bg-green-700 text-white text-xs px-1 py-0.5 rounded">通过</button>
                                 <button @click="reviewKf(kf, 'rejected')" class="flex-1 bg-red-800 hover:bg-red-700 text-white text-xs px-1 py-0.5 rounded">驳回</button>
+                                <button @click="generateKfImage(kf)" :disabled="videoJobId" class="flex-1 bg-purple-700 hover:bg-purple-600 disabled:bg-gray-600 text-white text-xs px-1 py-0.5 rounded">{{ kf.image_path ? '重绘' : '🎨 出图' }}</button>
                             </div>
                             <div class="h-48 bg-black flex items-center justify-center mb-2 rounded overflow-hidden relative">
                                 <img v-if="kf.image_path" :src="'/assets/' + kf.image_path" style="width: 100%; height: 100%; object-fit: cover; cursor: zoom-in;" @click="$emit('preview', kf.image_path)">
                                 <span v-else class="text-gray-600">尚未生成</span>
                             </div>
                             <p class="text-amber-400 text-xs">垫图资产：{{ kf.referenced_assets || '—' }}</p>
-                            <p class="text-gray-500 text-xs truncate" :title="kf.image_prompt">{{ kf.image_prompt }}</p>
-                            <p v-if="kf.image_prompt_cn" class="text-gray-400 text-xs mt-1 leading-relaxed">{{ kf.image_prompt_cn }}</p>
+                            <div v-if="editingKfId === kf.id" class="space-y-2 mt-1">
+                                <textarea v-model="kfEditForm.image_prompt" rows="5" placeholder="英文生图提示词" class="w-full bg-[#121212] text-gray-300 border border-gray-700 rounded p-2 text-xs focus:outline-none focus:border-blue-500"></textarea>
+                                <textarea v-model="kfEditForm.image_prompt_cn" rows="2" placeholder="中文画面描述（对照用）" class="w-full bg-[#121212] text-gray-300 border border-gray-700 rounded p-2 text-xs focus:outline-none focus:border-blue-500"></textarea>
+                                <div class="flex gap-1">
+                                    <button @click="saveKfEdit(kf)" class="flex-1 bg-blue-600 hover:bg-blue-500 text-white text-xs px-2 py-1 rounded font-bold">保存</button>
+                                    <button @click="cancelKfEdit" class="flex-1 bg-gray-600 hover:bg-gray-500 text-white text-xs px-2 py-1 rounded">取消</button>
+                                </div>
+                            </div>
+                            <template v-else>
+                                <p class="text-gray-500 text-xs truncate" :title="kf.image_prompt">{{ kf.image_prompt }}</p>
+                                <p v-if="kf.image_prompt_cn" class="text-gray-400 text-xs mt-1 leading-relaxed">{{ kf.image_prompt_cn }}</p>
+                            </template>
                         </div>
                     </div>
 
-                    <h3 class="text-lg font-bold text-white mt-6 mb-3">视频片段</h3>
+                    <div class="flex items-center gap-3 mt-6 mb-3">
+                        <h3 class="text-lg font-bold text-white">视频片段 ({{ videoSegments.length }})</h3>
+                        <span v-if="videoJobId" class="text-sm text-gray-400">⏳ {{ videoProgress }}</span>
+                        <button v-if="videoJobId" @click="cancelVideoJob" class="px-3 py-1 bg-red-700 hover:bg-red-600 text-white text-xs font-bold rounded">✕ 取消任务</button>
+                    </div>
                     <div class="flex gap-4 flex-wrap">
                         <div v-for="v in videoSegments" :key="v.id" style="width: 250px;">
                             <video v-if="v.video_path" :src="'/clips/' + v.video_path.replace('video/', '')" controls class="w-full bg-black rounded"></video>
                             <div v-else class="w-full h-32 bg-black flex items-center justify-center text-gray-600 rounded text-sm">渲染中...</div>
+                            <p class="text-teal-400 text-xs font-bold mt-2">KF{{ v.start_frame_no ?? '?' }} → KF{{ v.end_frame_no ?? '?' }}</p>
+                            <div class="flex items-center gap-1 mt-2">
+                                <span v-if="v.review_status === 'approved'" class="flex-1 bg-green-900 text-green-300 text-xs px-1.5 py-0.5 rounded text-center">通过</span>
+                                <span v-else-if="v.review_status === 'rejected'" class="flex-1 bg-red-900 text-red-300 text-xs px-1.5 py-0.5 rounded text-center">驳回</span>
+                                <span v-else class="flex-1"></span>
+                                <button @click="regenerateSegment(v)" :disabled="videoJobId" class="bg-blue-800 hover:bg-blue-700 disabled:bg-gray-600 text-white text-xs px-2 py-0.5 rounded" title="只重新渲染这一段">重绘</button>
+                                <button @click="reviewSegment(v, 'approved')" class="bg-green-800 hover:bg-green-700 text-white text-xs px-2 py-0.5 rounded">通过</button>
+                                <button @click="reviewSegment(v, 'rejected')" class="bg-red-800 hover:bg-red-700 text-white text-xs px-2 py-0.5 rounded">驳回</button>
+                            </div>
                         </div>
                         <div v-if="videoSegments.length === 0" class="text-gray-500 text-sm">暂无视频片段</div>
                     </div>

@@ -1,5 +1,6 @@
 """Pydantic 请求模型（从 main.py 拆分）。"""
 from pydantic import BaseModel
+from typing import Optional
 
 import config
 
@@ -60,3 +61,5 @@ class ShotUpdate(BaseModel):
 
 class KeyframePromptUpdate(BaseModel):
     image_prompt: str = ""
+    image_prompt_cn: str = ""
+    is_continuous: Optional[bool] = None  # 与上一帧是否动作连续（决定视频接龙配对）；None=不修改
