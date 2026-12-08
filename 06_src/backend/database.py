@@ -55,6 +55,8 @@ class Shot(Base):
     dialogue = Column(Text, default="")             # 台词（JSON 列表字符串 "角色：台词"，无台词为空）
     source_text = Column(Text, default="")          # 原著文本：该镜头对应的原始小说段落（verbatim 摘录）
     duration = Column(Integer, default=5)           # 预估镜头时长（秒），≈ 关键帧数 × 0.3-0.5s
+    narration = Column(Text, default="")             # 旁白文本（与 dialogue 台词区分，供配音/字幕使用）
+    stitched_path = Column(String(500), default="")  # 该镜头视频片段拼接后的成片相对路径（video/shot_xxx.mp4，空=未拼接）
     review_status = Column(String(20), default="pending", index=True)  # pending / approved / rejected
     created_at = Column(DateTime, default=utcnow)
 

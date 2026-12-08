@@ -4,13 +4,17 @@ window.ReviewModal = {
     data() {
         return { kfList: [], videoSegments: [], loading: false, batchRunning: false, batchTimer: null,
                  videoJobId: null, videoProgress: "", videoTimer: null,
-                 editingKfId: null, kfEditForm: { image_prompt: "", image_prompt_cn: "" } }
+                 editingKfId: null, kfEditForm: { image_prompt: "", image_prompt_cn: "" },
+                 stitchedPath: "" }
     },
     watch: {
         shot: {
             immediate: true,
             handler(newShot) {
-                if (newShot && newShot.id) this.loadData(newShot.id)
+                if (newShot && newShot.id) {
+                    this.stitchedPath = newShot.stitched_path || ""
+                    this.loadData(newShot.id)
+                }
             }
         }
     },
@@ -72,6 +76,10 @@ window.ReviewModal = {
                     const res = await fetch(`/api/job/${this.videoJobId}`)
                     const data = await res.json()
                     this.videoProgress = data.progress || ""
+                    // 拼接任务完成后带回成片路径，立即展示播放器
+                    if (data.status === 'done' && data.result && data.result.stitched_path) {
+                        this.stitchedPath = data.result.stitched_path
+                    }
                     if (data.status === 'done' || data.status === 'error' || data.status === 'cancelled') {
                         this.stopVideoPolling()
                         alert(data.message || data.error || "视频任务结束")
@@ -165,6 +173,17 @@ window.ReviewModal = {
                 kf.is_continuous = next
             } catch (e) { alert("切换失败：" + e.message) }
         },
+        async stitchShot() {
+            if (this.videoJobId) return
+            try {
+                const res = await fetch(`/api/shots/${this.shot.id}/stitch`, { method: 'POST' })
+                const data = await res.json()
+                if (!res.ok) throw new Error(data.detail || "启动失败")
+                this.videoJobId = data.job_id
+                this.videoProgress = "正在拼接成片..."
+                this.startVideoPolling()
+            } catch (e) { alert("拼接启动失败：" + e.message) }
+        },
         async batchRedrawAll() {
             if (this.batchRunning) return
             this.batchRunning = true
@@ -222,11 +241,13 @@ window.ReviewModal = {
                         <button @click="reviewShot('rejected')" class="bg-red-700 hover:bg-red-600 text-white px-4 py-2 rounded font-bold text-sm">❌ 镜头驳回</button>
                         <button @click="batchRedrawAll" :disabled="batchRunning" class="bg-amber-600 hover:bg-amber-500 disabled:bg-gray-600 text-white px-4 py-2 rounded font-bold text-sm">⚡ 批量生成当前镜头关键帧</button>
                         <button @click="generateVideos" :disabled="videoJobId" class="bg-blue-600 hover:bg-blue-500 disabled:bg-gray-600 text-white px-4 py-2 rounded font-bold text-sm">🎬 生成当前镜头视频</button>
+                        <button @click="stitchShot" :disabled="videoJobId || videoSegments.length === 0" class="bg-indigo-600 hover:bg-indigo-500 disabled:bg-gray-600 text-white px-4 py-2 rounded font-bold text-sm" title="把已生成的视频片段按帧序拼接为一个成片">🧵 拼接成片</button>
                         <button @click="$emit('close')" class="text-gray-400 hover:text-white px-2 text-2xl">✕</button>
                     </div>
                 </div>
                 
                 <div class="p-4 overflow-y-auto flex-1">
+                    <p v-if="shot.narration" class="text-gray-300 text-sm mb-3 leading-relaxed bg-[#111] border border-gray-800 rounded p-3">🎙️ 旁白：{{ shot.narration }}</p>
                     <h3 class="text-lg font-bold text-white mb-3">关键帧序列 ({{ kfList.length }} 张)</h3>
                     <div class="flex gap-4 overflow-x-auto pb-4">
                         <div v-for="kf in kfList" :key="kf.id" style="min-width: 300px; background: #111; padding: 10px; border-radius: 8px;">
@@ -267,6 +288,10 @@ window.ReviewModal = {
                         </div>
                     </div>
 
+                    <div v-if="stitchedPath" class="mt-6">
+                        <h3 class="text-lg font-bold text-white mb-2">🎞️ 镜头成片</h3>
+                        <video :src="'/clips/' + stitchedPath.replace('video/', '')" controls class="w-full max-w-3xl bg-black rounded"></video>
+                    </div>
                     <div class="flex items-center gap-3 mt-6 mb-3">
                         <h3 class="text-lg font-bold text-white">视频片段 ({{ videoSegments.length }})</h3>
                         <span v-if="videoJobId" class="text-sm text-gray-400">⏳ {{ videoProgress }}</span>

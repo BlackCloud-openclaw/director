@@ -151,7 +151,7 @@ def chunk_text(text: str, target=1400, hard=1500):
 SHOT_SYSTEM_PROMPT = (
     "你是影视分镜师。请将小说拆解为宏观镜头。"
     "只输出合法 JSON 对象 {\"shots\": [...]}。"
-    "字段限定：shot_no / scene_name / characters / visual_desc / dialogue / source_text / duration。"
+    "字段限定：shot_no / scene_name / characters / visual_desc / dialogue / narration / source_text / duration。"
 )
 
 KEYFRAME_SYSTEM_PROMPT = (
@@ -183,6 +183,7 @@ def make_shot_prompt_builder(chunk_idx: int, total_chunks: int, scene_names=(), 
 {ref}- characters: 出场人物名字数组（必须使用标准名）
 - visual_desc: 中文画面描述（30-80字），包含景别/光线/动作
 - dialogue: 台词数组 "角色名：台词"；无台词用 []
+- narration: 旁白文本字符串（原著中该段的叙述/画外音/心理描写等非台词内容，提炼为可直接配音的书面语；没有旁白则为空字符串 ""）
 - source_text: 原著文本（30-150字）
 - duration: 预估秒数（3-15）
 
@@ -243,6 +244,17 @@ def _norm_duration(v) -> int:
     try: d = int(float(str(v).strip()))
     except: return 5
     return max(1, min(60, d))
+
+def _norm_narration(v) -> str:
+    """旁白规范化：列表拼接为段落，字符串直取；上限 2000 字。"""
+    if v is None: return ""
+    if isinstance(v, list):
+        parts = [str(x).strip() for x in v if str(x).strip()]
+        text = "\n".join(parts)
+    else:
+        text = str(v).strip()
+    if text.lower() in ("none", "null", "无", "没有", "[]"): return ""
+    return text[:2000]
 
 def _norm_keyframes(v) -> list:
     if not isinstance(v, list): return []

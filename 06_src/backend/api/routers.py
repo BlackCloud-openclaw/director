@@ -23,6 +23,7 @@ from services.storyboard_service import (
     process_novel_sync, process_storyboard_sync,
     shot_to_dict, keyframe_to_dict, video_segment_to_dict,
 )
+from services.video_stitch import stitch_shot_videos
 
 logger = logging.getLogger("director.api")
 
@@ -308,11 +309,37 @@ def update_shot_info(shot_id: int, data: ShotUpdate):
             raise HTTPException(status_code=404, detail="分镜不存在")
         if "visual_desc" in payload: shot.visual_desc = str(payload["visual_desc"]).strip()[:2000]
         if "source_text" in payload: shot.source_text = str(payload["source_text"]).strip()[:5000]
+        if "narration" in payload: shot.narration = str(payload["narration"]).strip()[:2000]
         if "duration" in payload: shot.duration = max(1, min(60, int(payload["duration"])))
         db.commit()
     finally:
         db.close()
     return {"message": "分镜信息已更新"}
+
+def _run_stitch_job(jid: str, shot_id: int):
+    try:
+        result = stitch_shot_videos(shot_id)
+        _job_update(jid, status="done", progress="完成",
+                    message=f"成片拼接完成：{result['stitched_path']}（{result['segments']} 段）",
+                    result=result)
+    except ValueError as e:
+        _job_update(jid, status="error", error=str(e))
+    except Exception as e:
+        logger.exception("镜头 #%s 成片拼接失败", shot_id)
+        _job_update(jid, status="error", error=f"拼接失败: {e}")
+
+@router.post("/api/shots/{shot_id}/stitch")
+def stitch_shot(background_tasks: BackgroundTasks, shot_id: int):
+    """把该镜头已生成的全部视频片段按帧序拼接为一个成片（video/shot_xxx.mp4）。"""
+    db = SessionLocal()
+    try:
+        shot = db.get(Shot, shot_id)
+        if not shot: raise HTTPException(status_code=404, detail="分镜不存在")
+    finally:
+        db.close()
+    jid = _new_job("stitch_video")
+    background_tasks.add_task(_run_stitch_job, jid, shot_id)
+    return {"message": "拼接任务已启动", "job_id": jid}
 
 @router.get("/api/shots/{shot_id}/keyframes")
 def get_shot_keyframes(shot_id: int):

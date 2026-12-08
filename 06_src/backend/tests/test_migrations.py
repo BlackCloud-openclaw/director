@@ -26,6 +26,9 @@ def test_migrations_upgrade_legacy_and_idempotent():
     cols_k = {c["name"] for c in inspect(engine).get_columns("keyframes")}
     assert {"referenced_assets", "is_continuous", "image_prompt_cn", "referenced_asset_ids"} <= cols_k
 
+    cols_s = {c["name"] for c in inspect(engine).get_columns("shots")}
+    assert {"stitched_path", "narration"} <= cols_s  # v3：成片路径 + 旁白
+
     with engine.begin() as conn:
         rows = conn.execute(text("SELECT version FROM schema_migrations ORDER BY version")).fetchall()
     assert [r[0] for r in rows] == [v for v, _d, _f in MIGRATIONS]

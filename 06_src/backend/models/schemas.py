@@ -56,6 +56,7 @@ class GcOrphansRequest(BaseModel):
 class ShotUpdate(BaseModel):
     visual_desc: str = ""
     source_text: str = ""
+    narration: str = ""
     duration: int = 5
 
 

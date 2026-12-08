@@ -136,6 +136,10 @@
                         <textarea v-model="shotEditForm.source_text" rows="3" class="w-full bg-[#121212] text-gray-300 border border-gray-700 rounded p-2 focus:outline-none focus:border-blue-500"></textarea>
                     </div>
                     <div>
+                        <label class="block text-sm text-gray-400 mb-1">旁白 (narration)</label>
+                        <textarea v-model="shotEditForm.narration" rows="2" placeholder="配音/字幕用旁白文本，可留空" class="w-full bg-[#121212] text-gray-300 border border-gray-700 rounded p-2 focus:outline-none focus:border-blue-500"></textarea>
+                    </div>
+                    <div>
                         <label class="block text-sm text-gray-400 mb-1">预估时长（秒）</label>
                         <input v-model.number="shotEditForm.duration" type="number" min="1" max="60" class="w-32 bg-[#121212] text-gray-300 border border-gray-700 rounded p-2 focus:outline-none focus:border-blue-500">
                     </div>
@@ -357,12 +361,13 @@
                     finally { batchRunning.value = false }
                 }
                 const editingShot = ref(null)
-                const shotEditForm = ref({ visual_desc: "", source_text: "", duration: 5 })
+                const shotEditForm = ref({ visual_desc: "", source_text: "", narration: "", duration: 5 })
                 const openShotEdit = (shot) => {
                     editingShot.value = shot
                     shotEditForm.value = {
                         visual_desc: shot.visual_desc || "",
                         source_text: shot.source_text || "",
+                        narration: shot.narration || "",
                         duration: shot.duration || 5
                     }
                 }

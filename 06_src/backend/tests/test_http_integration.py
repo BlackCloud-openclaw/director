@@ -154,3 +154,28 @@ def test_keyframe_is_continuous_toggle(seeded):
         assert kf.is_continuous is False
     finally:
         db.close()
+
+
+def test_stitch_missing_shot_404(seeded):
+    r = client.post("/api/shots/999999/stitch")
+    assert r.status_code == 404
+
+
+def test_shot_update_narration(seeded):
+    sid = seeded["shot_id"]
+    r = client.post(f"/api/shots/{sid}/update", json={"narration": " 夜风吹过破庙。 "})
+    assert r.status_code == 200
+
+    from database import Shot as _Shot
+    db = SessionLocal()
+    try:
+        s = db.get(_Shot, sid)
+        assert s.narration == "夜风吹过破庙。"
+    finally:
+        db.close()
+
+    # /api/shots 列表应带回 narration 与 stitched_path 字段
+    r = client.get("/api/shots")
+    row = next(s for s in r.json() if s["id"] == sid)
+    assert row["narration"] == "夜风吹过破庙。"
+    assert "stitched_path" in row

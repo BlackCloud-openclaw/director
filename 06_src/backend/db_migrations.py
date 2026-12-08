@@ -63,10 +63,24 @@ def _m2_keyframe_referenced_ids(engine):
             conn.execute(text("ALTER TABLE keyframes ADD COLUMN referenced_asset_ids VARCHAR(500) DEFAULT ''"))
 
 
+def _m3_shot_stitch_and_narration(engine):
+    """v3：shots 增加拼接成片路径（功能：视频片段拼接）与旁白文本（功能：台词/旁白提取）。"""
+    insp = sa_inspect(engine)
+    if "shots" not in insp.get_table_names():
+        return
+    cols = _columns(insp, "shots")
+    with engine.begin() as conn:
+        if "stitched_path" not in cols:
+            conn.execute(text("ALTER TABLE shots ADD COLUMN stitched_path VARCHAR(500) DEFAULT ''"))
+        if "narration" not in cols:
+            conn.execute(text("ALTER TABLE shots ADD COLUMN narration TEXT DEFAULT ''"))
+
+
 # 版本号必须单调递增；新迁移追加到末尾。
 MIGRATIONS = [
     (1, "对齐历史遗留 schema（原 main.migrate_schema）", _m1_align_legacy_schema),
     (2, "keyframes 增加 referenced_asset_ids", _m2_keyframe_referenced_ids),
+    (3, "shots 增加 stitched_path / narration", _m3_shot_stitch_and_narration),
 ]
 
 

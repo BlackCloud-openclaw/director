@@ -8,7 +8,8 @@ import config
 from services.llm_service import (
     chunk_text, call_llm_json, make_asset_prompt_builder, make_shot_prompt_builder,
     make_keyframe_prompt_builder, SHOT_SYSTEM_PROMPT, KEYFRAME_SYSTEM_PROMPT,
-    _norm_chars, _norm_dialogue, _norm_duration, _norm_keyframes, TYPE_MAP, _norm_name
+    _norm_chars, _norm_dialogue, _norm_duration, _norm_narration, _norm_keyframes,
+    TYPE_MAP, _norm_name
 )
 
 logger = logging.getLogger("director.storyboard")
@@ -48,6 +49,7 @@ def shot_to_dict(s, keyframe_count=None) -> dict:
         "id": s.id, "project_name": s.project_name, "shot_no": s.shot_no,
         "scene_name": s.scene_name, "characters": s.characters, "visual_desc": s.visual_desc,
         "dialogue": s.dialogue, "source_text": s.source_text, "duration": s.duration,
+        "narration": getattr(s, "narration", "") or "", "stitched_path": getattr(s, "stitched_path", "") or "",
         "keyframe_count": keyframe_count, "review_status": s.review_status
     }
 
@@ -150,6 +152,7 @@ def process_storyboard_sync(novel_text: str, project_name: str = DEFAULT_PROJECT
                     "characters": _norm_chars(it.get("characters")),
                     "visual_desc": str(it.get("visual_desc") or "").strip()[:500],
                     "dialogue": _norm_dialogue(it.get("dialogue")),
+                    "narration": _norm_narration(it.get("narration")),
                     "source_text": str(it.get("source_text") or "").strip()[:500],
                     "duration": _norm_duration(it.get("duration")),
                 })

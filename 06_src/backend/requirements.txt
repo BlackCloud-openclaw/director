@@ -5,3 +5,4 @@ requests
 pydantic
 sqlalchemy
 Pillow
+imageio-ffmpeg>=0.4.9
