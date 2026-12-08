@@ -1,29 +1,35 @@
 """ComfyUI 生成逻辑。"""
 import json
+import logging
 import os
 import random
 import time
 import difflib
+import threading
 import requests
 from PIL import Image
 from fastapi import HTTPException
 from database import SessionLocal, Asset, Keyframe
+import config
 from models.schemas import DEFAULT_PROJECT
 
-COMFYUI_URL = os.getenv("COMFYUI_URL", "http://comfyui:8188").rstrip("/")
+logger = logging.getLogger("director.comfyui")
 
-def _assets_dir() -> str:
-    for cand in (os.getenv("ASSETS_DIR", ""), "/app/01_assets", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "01_assets"), "/workspace/director/01_assets"):
-        if cand and os.path.isdir(cand): return cand
-    raise RuntimeError("找不到 01_assets 目录")
+COMFYUI_URL = config.COMFYUI_URL
+ASSETS_DIR = config.ASSETS_DIR
+GENERATED_DIR = config.GENERATED_DIR
 
-ASSETS_DIR = _assets_dir()
-GENERATED_DIR = os.path.join(ASSETS_DIR, "generated")
+class _ComfyUIError(Exception):
+    """轮询期间发现的确定性失败（如 ComfyUI 报错）。必须穿透通用 except，快速失败而非空转到超时。"""
+
+# 单 GPU 串行闸门：所有 ComfyUI 提交（单张/批量/视频）共用同一把锁，
+# 避免多类任务并发打爆显存或互相排队造成假死。批处理循环内部本来就是串行的，
+# 这里只负责把"单张接口"和"不同批次"也纳入同一队列。
+_GPU_LOCK = threading.Lock()
 
 def _clips_video_dir() -> str:
-    for cand in (os.getenv("CLIPS_DIR", ""), "/app/04_clips/video", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "04_clips", "video"), "/workspace/director/04_clips/video"):
-        if cand: return cand
-    raise HTTPException(status_code=500, detail="找不到 04_clips/video 目录")
+    os.makedirs(config.CLIPS_VIDEO_DIR, exist_ok=True)
+    return config.CLIPS_VIDEO_DIR
 
 def _ensure_placeholder_image() -> str:
     """生成一张纯白占位图，用于填充工作流中多余的 LoadImage 槽位，防止人脸重复融合导致崩坏。"""
@@ -72,35 +78,38 @@ def _wait_comfyui_image(pid: str, timeout: int = 1800):
             hist = (h.json() or {}).get(pid)
             if not hist: continue
             status = hist.get("status") or {}
-            if status.get("status_str") == "error": raise HTTPException(status_code=502, detail="ComfyUI 生成失败")
+            if status.get("status_str") == "error": raise _ComfyUIError("ComfyUI 生成失败")
             img = _find_image_output(hist.get("outputs"))
             if img: return img
-        except Exception as e: print(f"⚠️ 轮询 ComfyUI: {e}")
+        except _ComfyUIError as e:
+            raise HTTPException(status_code=502, detail=str(e))
+        except Exception as e: logger.warning("轮询 ComfyUI: %s", e)
     raise HTTPException(status_code=502, detail="ComfyUI 生成超时")
 
 # ================= 资产图（文生图） =================
 def _comfyui_generate_one(prompt: str, asset_id: int, global_style: str = ""):
-    final_prompt = f"{global_style} {prompt}".strip() if global_style else prompt
-    try:
-        wf = _load_workflow()
-        _inject_prompt(wf, final_prompt)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"加载工作流失败: {e}")
+    with _GPU_LOCK:
+        final_prompt = f"{global_style} {prompt}".strip() if global_style else prompt
+        try:
+            wf = _load_workflow()
+            _inject_prompt(wf, final_prompt)
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"加载工作流失败: {e}")
 
-    try:
-        r = requests.post(f"{COMFYUI_URL}/prompt", json={"prompt": wf}, timeout=(10, 60))
-        r.raise_for_status()
-        pid = (r.json() or {}).get("prompt_id")
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"提交 ComfyUI 失败: {e}")
-        
-    img = _wait_comfyui_image(pid)
-    try:
-        q = {"filename": img["filename"], "subfolder": img.get("subfolder", ""), "type": img.get("type", "output")}
-        data = requests.get(f"{COMFYUI_URL}/view", params=q, timeout=(10, 300))
-        data.raise_for_status()
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"下载图片失败: {e}")
+        try:
+            r = requests.post(f"{COMFYUI_URL}/prompt", json={"prompt": wf}, timeout=(10, 60))
+            r.raise_for_status()
+            pid = (r.json() or {}).get("prompt_id")
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=f"提交 ComfyUI 失败: {e}")
+
+        img = _wait_comfyui_image(pid)
+        try:
+            q = {"filename": img["filename"], "subfolder": img.get("subfolder", ""), "type": img.get("type", "output")}
+            data = requests.get(f"{COMFYUI_URL}/view", params=q, timeout=(10, 300))
+            data.raise_for_status()
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=f"下载图片失败: {e}")
 
     os.makedirs(GENERATED_DIR, exist_ok=True)
     fname = f"asset_{asset_id}_{int(time.time())}.png"
@@ -159,7 +168,7 @@ def _collect_character_references(shot, limit: int = 4):
             p = os.path.join(ASSETS_DIR, matched.image_path)
             if os.path.isfile(p): out.append((matched.name, p))
             
-    print(f"🔍 垫图匹配: 镜头需要 {chars}，实际找到 {[n for n, _ in out]}（共 {len(out)} 张）")
+    logger.info("垫图匹配: 镜头需要 %s，实际找到 %s（共 %s 张）", chars, [n for n, _ in out], len(out))
     return out
 
 def _set_reference_images_multi(workflow: dict, filenames: list):
@@ -211,38 +220,55 @@ def _generate_keyframe_image(shot, kf, global_style: str = "") -> tuple:
     prompt = f"{global_style} {kf.image_prompt}".strip() if global_style else (kf.image_prompt or "").strip()
     if not prompt: raise ValueError(f"关键帧 #{kf_id} 没有 Prompt")
 
-    refs = _collect_character_references(shot, limit=4)
-    up_names = [_upload_reference_image(p) for _n, p in refs]
+    with _GPU_LOCK:
+        refs = _collect_character_references(shot, limit=4)
+        up_names = [_upload_reference_image(p) for _n, p in refs]
 
-    wf = _load_i2i_workflow()
-    _set_reference_images_multi(wf, up_names)
-    _inject_i2i_prompt(wf, prompt)
-    _randomize_seed(wf)
+        wf = _load_i2i_workflow()
+        _set_reference_images_multi(wf, up_names)
+        _inject_i2i_prompt(wf, prompt)
+        _randomize_seed(wf)
 
-    r = requests.post(f"{COMFYUI_URL}/prompt", json={"prompt": wf}, timeout=(10, 60))
-    r.raise_for_status()
-    pid = (r.json() or {}).get("prompt_id")
-    ref_names = ", ".join(n for n, _p in refs) if refs else "无垫图(纯文本)"
-    
-    img = _wait_comfyui_image(pid)
-    q = {"filename": img["filename"], "subfolder": img.get("subfolder", ""), "type": img.get("type", "output")}
-    data = requests.get(f"{COMFYUI_URL}/view", params=q, timeout=(10, 300))
-    data.raise_for_status()
+        r = requests.post(f"{COMFYUI_URL}/prompt", json={"prompt": wf}, timeout=(10, 60))
+        r.raise_for_status()
+        pid = (r.json() or {}).get("prompt_id")
+        ref_names = ", ".join(n for n, _p in refs) if refs else "无垫图(纯文本)"
+
+        img = _wait_comfyui_image(pid)
+        q = {"filename": img["filename"], "subfolder": img.get("subfolder", ""), "type": img.get("type", "output")}
+        data = requests.get(f"{COMFYUI_URL}/view", params=q, timeout=(10, 300))
+        data.raise_for_status()
 
     os.makedirs(GENERATED_DIR, exist_ok=True)
     fname = f"kf_{kf_id}_{int(time.time())}.png"
     with open(os.path.join(GENERATED_DIR, fname), "wb") as f: f.write(data.content)
 
     rel_path = f"generated/{fname}"
+    ref_ids = ",".join(str(i) for i in (_asset_id_of(p) for _n, p in refs) if i)
     db = SessionLocal()
     try:
         k = db.get(Keyframe, kf_id)
         if k:
             k.image_path = rel_path
             k.referenced_assets = ref_names[:500]
+            k.referenced_asset_ids = ref_ids[:500]
             db.commit()
     finally: db.close()
     return rel_path, ref_names
+
+
+def _asset_id_of(abs_path: str):
+    """由垫图绝对路径反查资产 ID（image_path 唯一对应一行资产），用于精确溯源。"""
+    try:
+        rel = os.path.relpath(abs_path, ASSETS_DIR).replace(os.sep, "/")
+    except ValueError:
+        return ""
+    db = SessionLocal()
+    try:
+        a = db.query(Asset).filter(Asset.image_path == rel).first()
+        return a.id if a else ""
+    finally:
+        db.close()
 
 # ================= 视频片段 =================
 VIDEO_WORKFLOW_NAME = "video_wan2_2_14B_fun_inpaint.json"
@@ -279,32 +305,35 @@ def _wait_comfyui_video(pid: str, timeout: int = 1800):
             h = requests.get(f"{COMFYUI_URL}/history/{pid}", timeout=(10, 30))
             hist = (h.json() or {}).get(pid)
             if hist:
-                if hist.get("status", {}).get("status_str") == "error": raise HTTPException(status_code=502, detail="视频生成失败")
+                if hist.get("status", {}).get("status_str") == "error": raise _ComfyUIError("视频生成失败")
                 media = _find_media_output(hist.get("outputs"))
                 if media: return media
-        except Exception as e: print(f"⚠️ 轮询视频: {e}")
+        except _ComfyUIError as e:
+            raise HTTPException(status_code=502, detail=str(e))
+        except Exception as e: logger.warning("轮询视频: %s", e)
     raise HTTPException(status_code=502, detail="视频生成超时")
 
 def _generate_video_segment(shot, start_kf, end_kf) -> str:
     start_p, end_p = start_kf.image_path, end_kf.image_path
     if not start_p or not end_p: raise ValueError("首尾帧图片未生成")
-    
-    start_name = _upload_reference_image(os.path.join(ASSETS_DIR, start_p))
-    end_name = _upload_reference_image(os.path.join(ASSETS_DIR, end_p))
 
-    wf = _load_video_workflow()
-    _inject_video_frames(wf, start_name, end_name)
-    _inject_video_prompt(wf, shot.visual_desc or "")
-    _randomize_seed(wf)
+    with _GPU_LOCK:
+        start_name = _upload_reference_image(os.path.join(ASSETS_DIR, start_p))
+        end_name = _upload_reference_image(os.path.join(ASSETS_DIR, end_p))
 
-    r = requests.post(f"{COMFYUI_URL}/prompt", json={"prompt": wf}, timeout=(10, 60))
-    r.raise_for_status()
-    pid = (r.json() or {}).get("prompt_id")
-    
-    media = _wait_comfyui_video(pid)
-    q = {"filename": media["filename"], "subfolder": media.get("subfolder", ""), "type": media.get("type", "output")}
-    data = requests.get(f"{COMFYUI_URL}/view", params=q, timeout=(10, 300))
-    data.raise_for_status()
+        wf = _load_video_workflow()
+        _inject_video_frames(wf, start_name, end_name)
+        _inject_video_prompt(wf, shot.visual_desc or "")
+        _randomize_seed(wf)
+
+        r = requests.post(f"{COMFYUI_URL}/prompt", json={"prompt": wf}, timeout=(10, 60))
+        r.raise_for_status()
+        pid = (r.json() or {}).get("prompt_id")
+
+        media = _wait_comfyui_video(pid)
+        q = {"filename": media["filename"], "subfolder": media.get("subfolder", ""), "type": media.get("type", "output")}
+        data = requests.get(f"{COMFYUI_URL}/view", params=q, timeout=(10, 300))
+        data.raise_for_status()
 
     vdir = _clips_video_dir()
     os.makedirs(vdir, exist_ok=True)

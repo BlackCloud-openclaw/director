@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "skills": {
+    "agentmemory-agents": {
+      "source": "../../../../tmp/agentmemory-src",
+      "sourceType": "local",
+      "computedHash": "7e9cc7dd7d793daf5876eefe06624e40608922c49fad01a9d096c9214ed22cfa"
+    },
+    "agentmemory-architecture": {
+      "source": "../../../../tmp/agentmemory-src",
+      "sourceType": "local",
+      "computedHash": "29a84911316a9ef310cf384d7618db8f6262c6a147179a3ff188db47d7e69438"
+    },
+    "agentmemory-config": {
+      "source": "../../../../tmp/agentmemory-src",
+      "sourceType": "local",
+      "computedHash": "602dc18789bc64952bad5c17e0d879d0c998cbd00bcd307b6f5bdf8dae0a3d37"
+    },
+    "agentmemory-hooks": {
+      "source": "../../../../tmp/agentmemory-src",
+      "sourceType": "local",
+      "computedHash": "251a0a9647ea1370beb13249bd907d7de2f0701f6c31b74a9f2dcf3b40ee25b8"
+    },
+    "agentmemory-mcp-tools": {
+      "source": "../../../../tmp/agentmemory-src",
+      "sourceType": "local",
+      "computedHash": "f5ca2d6eac812c0f22446d30da385a46dd7d74053c83c683b4f78b2eda30c92f"
+    },
+    "agentmemory-rest-api": {
+      "source": "../../../../tmp/agentmemory-src",
+      "sourceType": "local",
+      "computedHash": "fcbbecbd16922a06bd4e933ac086483938007c412ba21d8229fa95008fa8ef6e"
+    },
+    "commit-context": {
+      "source": "../../../../tmp/agentmemory-src",
+      "sourceType": "local",
+      "computedHash": "24c8af263eda3adbe348a0e899b694c3a2657fe7c09ad01a34c7ee71d754e2d4"
+    },
+    "commit-history": {
+      "source": "../../../../tmp/agentmemory-src",
+      "sourceType": "local",
+      "computedHash": "5716cf41742aa7601907c7d17eaf1446df41717225278fa7155449f818e508cf"
+    },
+    "forget": {
+      "source": "../../../../tmp/agentmemory-src",
+      "sourceType": "local",
+      "computedHash": "bb6077e0f64b9089a8d839487ad95cd825e27b8c1f063483df829257d568e405"
+    },
+    "handoff": {
+      "source": "../../../../tmp/agentmemory-src",
+      "sourceType": "local",
+      "computedHash": "b6f6ab826778fa792c235d3d493c6ff893481b22740d34a0368f7a4ec66a82d2"
+    },
+    "lesson": {
+      "source": "../../../../tmp/agentmemory-src",
+      "sourceType": "local",
+      "computedHash": "31d11dacc54e18cda81b8735bf0b3e913e1a3d797f7e3c6c9d1343abcfb5a0bf"
+    },
+    "memory-discipline": {
+      "source": "../../../../tmp/agentmemory-src",
+      "sourceType": "local",
+      "computedHash": "dd42f5803edb2ee5c5969ef40f22bd4f3a2a40b8805a6971b61f507a0627205a"
+    },
+    "recall": {
+      "source": "../../../../tmp/agentmemory-src",
+      "sourceType": "local",
+      "computedHash": "374fd00d4a855be90c043f95026e60a9a2cc2730e70e35eede04ab70eb23a6d8"
+    },
+    "recap": {
+      "source": "../../../../tmp/agentmemory-src",
+      "sourceType": "local",
+      "computedHash": "286ea5410281a40521efc78cb513fbfa0d0c46e71dd401ed9c2940822667b783"
+    },
+    "remember": {
+      "source": "../../../../tmp/agentmemory-src",
+      "sourceType": "local",
+      "computedHash": "7b1d56d038198539dbea85210ef5949a3f3822404cd3abb37524f3e424d80d50"
+    },
+    "session-history": {
+      "source": "../../../../tmp/agentmemory-src",
+      "sourceType": "local",
+      "computedHash": "ab52aef3f7fa451756411f48136cb705e82b73422c6d4f4aa3bea191d57d986d"
+    },
+    "write-agentmemory-skill": {
+      "source": "../../../../tmp/agentmemory-src",
+      "sourceType": "local",
+      "computedHash": "7d51ee452329169dcc37810cf79d6db51c4343a1de6510b1cce551f114a9b94f"
+    }
+  }
+}

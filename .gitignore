@@ -3,6 +3,9 @@
 __pycache__/
 *.pyc
 
+# 本地密钥（.env.example 是模板，可以提交）
+.env
+
 # 生成素材（不要传到 GitHub，太大了）
 01_assets/
 03_keyframes/

@@ -1,11 +1,16 @@
 """Pydantic 请求模型（从 main.py 拆分）。"""
 from pydantic import BaseModel
 
-DEFAULT_PROJECT = "仙葫"
+import config
+
+DEFAULT_PROJECT = config.PROJECT_NAME
+
+# 审核状态的合法取值（资产/分镜/关键帧/视频片段通用）
+VALID_REVIEW_STATUSES = ("pending", "approved", "rejected")
 
 
 class ReviewRequest(BaseModel):
-    status: str
+    status: str  # pending / approved / rejected
 
 
 class NovelInput(BaseModel):
@@ -24,6 +29,7 @@ class AssetUpdate(BaseModel):
     name: str = ""
     description: str = ""
     image_prompt: str = ""
+    image_prompt_cn: str = ""
 
 
 class GenerateRequest(BaseModel):
@@ -38,6 +44,12 @@ class AssetMergeRequest(BaseModel):
 
 class AssetDeleteRequest(BaseModel):
     ids: list[int] = []
+
+
+class GcOrphansRequest(BaseModel):
+    """孤儿文件清理：默认 dry_run 只演练，确认后才真正删除。"""
+    older_than_days: int = 7
+    dry_run: bool = True
 
 
 class ShotUpdate(BaseModel):

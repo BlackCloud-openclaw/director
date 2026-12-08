@@ -1,3 +1,5 @@
+# 注意：这是占位符模板（%%DIRECTOR_API_TOKEN%%），由容器 entrypoint 用 sed
+# 在启动时渲染为 /etc/nginx/conf.d/default.conf；nginx 自身的 $uri/$host 等变量不受影响。
 # 前端静态文件 + 反向代理到后端。
 # 用 127.0.0.11（docker 内嵌 DNS）+ 变量形式做 proxy_pass，
 # 让 nginx 在“请求时”解析 director-backend，而不是“启动时”解析，
@@ -12,11 +14,14 @@ server {
     index index.html;
 
     set $backend http://director-backend:8000;
+    # 由 entrypoint 渲染时注入；为空则不下发 Authorization 头（后端未开认证时兼容）
+    set $api_token "%%DIRECTOR_API_TOKEN%%";
 
     # 后端 API / 静态资源 / 视频 反向代理到 director-backend，
     # 使前端与后端同源，任意主机/IP 访问均可用（不再依赖浏览器本机 127.0.0.1:8000）
     location /api/ {
         proxy_pass $backend;
+        proxy_set_header Authorization "Bearer $api_token";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -26,10 +31,12 @@ server {
     }
     location /assets/ {
         proxy_pass $backend;
+        proxy_set_header Authorization "Bearer $api_token";
         proxy_set_header Host $host;
     }
     location /clips/ {
         proxy_pass $backend;
+        proxy_set_header Authorization "Bearer $api_token";
         proxy_set_header Host $host;
         proxy_read_timeout 300s;
     }

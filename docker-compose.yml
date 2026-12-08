@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   # 1. 核心数据库 (PostgreSQL)
   director-db:
@@ -8,12 +6,19 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: director
-      POSTGRES_PASSWORD: director_pass
+      # 密码可经 .env 外置；注意：已有数据卷的库改密码需先 ALTER USER，否则后端连不上
+      POSTGRES_PASSWORD: ${DIRECTOR_DB_PASSWORD:-director_pass}
       POSTGRES_DB: director_db
     ports:
-      - "5433:5432"
+      # 仅本机可连（调试用）；容器间走 director_net 内部网络，无需对外暴露
+      - "127.0.0.1:5433:5432"
     volumes:
       - director-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U director -d director_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
     networks:
       - director_net
 
@@ -27,10 +32,11 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - DATABASE_URL=postgresql://director:director_pass@director-db:5432/director_db
+      - DATABASE_URL=postgresql://director:${DIRECTOR_DB_PASSWORD:-director_pass}@director-db:5432/director_db
       - COMFYUI_URL=http://comfyui:8188
-      - LLM_URL=http://llamacpp-deepseek:8080/v1
+      - LLM_URL=http://llamacpp-qwen:8080/v1
       - VL_URL=http://llamacpp-qwen-vl:8080/v1
+      - DIRECTOR_API_TOKEN=${DIRECTOR_API_TOKEN:-}
       - PYTHONUNBUFFERED=1
     volumes:
       - ./01_assets:/app/01_assets
@@ -41,7 +47,14 @@ services:
       # 关键：把 DSH 的工作区挂载进来，后端才能读取 DSH 导出的 JSON
       - /home/data/dsh-workspace:/dsh-workspace
     depends_on:
-      - director-db
+      director-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     networks:
       - director_net
       - short_drama_net
@@ -55,8 +68,12 @@ services:
     restart: unless-stopped
     ports:
       - "80:80"
+    environment:
+      # nginx 启动时注入到反代 Authorization 头；为空则不启用认证链路
+      - DIRECTOR_API_TOKEN=${DIRECTOR_API_TOKEN:-}
     depends_on:
-      - director-backend
+      director-backend:
+        condition: service_healthy
     networks:
       - director_net
 
@@ -92,7 +109,7 @@ services:
     ports:
       - "127.0.0.1:3080:3080"
     environment:
-      - DSH_CONTAINER_KEY=director_pass
+      - DSH_CONTAINER_KEY=${DIRECTOR_DSH_KEY:-}
     volumes:
       - dsh-data:/root/.dsh
       - /home/data/dsh-workspace:/workspace
@@ -106,7 +123,7 @@ services:
 
   # 6. 通用 Agent (主力统筹与脚本拆解)
   llamacpp-qwen:
-    image: ghcr.nju.edu.cn/ggml-org/llama.cpp:server-rocm
+    image: ghcr.m.daocloud.io/ggml-org/llama.cpp:server-rocm
     container_name: llamacpp-qwen
     profiles: ["manual"]
     restart: unless-stopped
@@ -121,12 +138,11 @@ services:
       - HSA_ENABLE_SDMA=0
       - HSA_OVERRIDE_GFX_VERSION=11.0.0
     command: >-
-      -m /models/Qwen3.8-27B-UD-Q4_K_M.gguf
+      -m /models/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf
       --mmproj /models/mmproj-F16.gguf
       --host 0.0.0.0
       --port 8080
       --jinja
-      --chat-template-file /models/qwen_template_original.jinja
       -ngl -1
       --threads 16
       --threads-batch 32
@@ -137,8 +153,6 @@ services:
       --ctx-size 262144
       --cache-type-k q4_0
       --cache-type-v q4_0
-      --spec-type draft-mtp
-      --spec-draft-n-max 2
       --temp 0.72
       --top-p 0.9
       --top-k 50
@@ -149,9 +163,10 @@ services:
     networks:
       - short_drama_net
 
+
   # 7. 剧本专精模型 (网文作者)
   llamacpp-writer:
-    image: ghcr.nju.edu.cn/ggml-org/llama.cpp:server-rocm
+    image: ghcr.m.daocloud.io/ggml-org/llama.cpp:server-rocm
     container_name: llamacpp-writer
     profiles: ["manual"]
     restart: unless-stopped
@@ -183,61 +198,10 @@ services:
       - short_drama_net
 
 
-  # 8. 视觉审查大模型
-  llamacpp-qwen-vl:
-    image: proxy.vvvv.ee/kyuz0/amd-strix-halo-toolboxes:rocm-10.0-rocmfpx
-    container_name: llamacpp-qwen-vl
-    profiles: ["manual"]
-    restart: unless-stopped
-    ports:
-      - "8091:8080"
-    volumes:
-      - /home/data/llama-models:/models:ro
-    environment:
-      - GGML_HIPBLAS=on
-      - LLAMA_SET_ROWS=1
-      - ROCBLAS_USE_HIPBLASLT=1
-      - HSA_ENABLE_SDMA=0
-    command:
-      - llama-server
-      - -m
-      - /models/Qwen3-VL-8B-Instruct-Q4_0_ROCMFP4_COHERENT.gguf
-      - --mmproj
-      - /models/mmproj-BF16.gguf
-      - --host
-      - 0.0.0.0
-      - --port
-      - "8080"
-      - --jinja
-      - -fa
-      - "1"
-      - -ngl
-      - "999"
-      - --load-mode
-      - none
-      - --threads
-      - "16"
-      - --parallel
-      - "1"
-      - --ctx-size
-      - "8192"
-      - --n-predict
-      - "1024"
-      - --temp
-      - "0.2"
-      - --no-warmup
-    devices:
-      - /dev/kfd:/dev/kfd
-      - /dev/dri:/dev/dri
-    networks:
-      - short_drama_net
-    security_opt:
-      - seccomp=unconfined
 
-
-  # 9. 超大模型 (DeepSeek-V4-Flash) - 专属备用端口 8093
+  # 8. 超大模型 (DeepSeek-V4-Flash) - 专属备用端口 8093
   llamacpp-deepseek:
-    image: ghcr.nju.edu.cn/ggml-org/llama.cpp:server-rocm
+    image: ghcr.m.daocloud.io/ggml-org/llama.cpp:server-rocm
     container_name: llamacpp-deepseek
     profiles: ["manual"]
     restart: unless-stopped

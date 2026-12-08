@@ -14,11 +14,44 @@
 
 ## 🛠️ 环境准备
 - 本地 Conda 环境：`.conda` (Python 3.10)
-- COMFYUI_URL=http://comfyui:8188
-- LLM_URL=http://llamacpp-deepseek:8080/v1
-- VL_URL=http://llamacpp-qwen-vl:8080/v1
+- 复制 `.env.example` 为 `.env` 并按注释填写（docker compose 自动读取）：
+  - `DIRECTOR_DB_PASSWORD`: PostgreSQL 密码（已有数据卷改密码需先 `ALTER USER`）
+  - `DIRECTOR_API_TOKEN`: API 认证令牌，**留空 = 不启用认证**（仅建议本机开发）
+  - `DIRECTOR_DSH_KEY`: DSH 工作台容器密钥
+  - `DIRECTOR_CORS_ORIGINS`: 可选 CORS 白名单（逗号分隔 origin），**默认留空 = 不启用 CORS**（前端经 Nginx 同源反代，无需跨域）
+- 服务地址（唯一事实来源是 `docker-compose.yml` + `.env`，根目录旧 `config.json` 已删除）：
+  - COMFYUI_URL=http://comfyui:8188
+  - LLM_URL=http://llamacpp-qwen:8080/v1
 
+端口说明：Postgres 调试端口只绑定本机（`127.0.0.1:5433`）；容器间走内部网络。
 
+## 🔐 API 认证
+启用 `DIRECTOR_API_TOKEN` 后：
+- 浏览器经前端（Nginx 反代自动注入 Authorization 头）访问，无感。
+- 直连 `:8000` 的脚本调用需带 `Authorization: Bearer <token>` 或 `X-API-Token: <token>`。
+- `/healthz` 永不鉴权（容器探活用）。
+
+## 🗄️ 数据库迁移
+Schema 演进统一走 `06_src/backend/db_migrations.py`（版本化、幂等、记录在 `schema_migrations` 表）。
+**禁止**再往 `main.py` 塞 ALTER TABLE；新迁移追加到 `MIGRATIONS` 列表末尾即可，重启后端自动应用。
+
+## ⚙️ 任务与审核
+- 所有长任务（提取/分镜/批量出图/单图/视频）均为异步 job：`POST` 返回 `job_id`，轮询 `GET /api/job/{id}`；
+  支持 `POST /api/job/{id}/cancel` 协作式取消。任务状态持久化在 `jobs` 表，重启后可查历史。
+- 审核闭环：`POST /api/{assets|shots|keyframes|video_segments}/{id}/review`，body `{"status": "approved|rejected|pending"}`。
+- 所有 ComfyUI 生成经全局 GPU 串行闸门排队，避免并发打爆显存。
+- 孤儿文件清理：`POST /api/maintenance/gc-orphans`，默认 `{"dry_run": true}` 只演练；
+  确认后用 `{"dry_run": false, "older_than_days": 7}` 执行。
+
+## 🧪 测试
+```bash
+cd 06_src/backend
+pip install -r requirements.txt -r requirements-dev.txt
+python -m pytest tests/ -q
+```
+
+## 🚀 常用命令
+```bash
 # 重建前端
 docker compose up -d --build director-frontend
 # 重建后端
@@ -26,5 +59,5 @@ docker compose up -d --build director-backend
 
 docker compose up -d --build director-backend && docker compose up -d --build director-frontend
 
-
 docker compose --profile manual up -d llamacpp-deepseek
+```

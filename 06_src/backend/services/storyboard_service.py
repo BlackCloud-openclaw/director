@@ -1,12 +1,18 @@
+import logging
 import traceback
 from fastapi import HTTPException
 from database import SessionLocal, Asset, Shot, Keyframe, VideoSegment
 from models.schemas import DEFAULT_PROJECT
+import config
+
 from services.llm_service import (
     chunk_text, call_llm_json, make_asset_prompt_builder, make_shot_prompt_builder,
     make_keyframe_prompt_builder, SHOT_SYSTEM_PROMPT, KEYFRAME_SYSTEM_PROMPT,
     _norm_chars, _norm_dialogue, _norm_duration, _norm_keyframes, TYPE_MAP, _norm_name
 )
+
+logger = logging.getLogger("director.storyboard")
+
 
 def _asset_names_by_type(project_name: str):
     db = SessionLocal()
@@ -34,12 +40,15 @@ def _get_char_aliases_map(project_name: str):
     finally:
         db.close()
 
-def shot_to_dict(s) -> dict:
+def shot_to_dict(s, keyframe_count=None) -> dict:
+    """keyframe_count 显式传入时不再触发 s.keyframes 懒加载（列表页 N+1 优化）。"""
+    if keyframe_count is None:
+        keyframe_count = len(s.keyframes) if s.keyframes else 0
     return {
         "id": s.id, "project_name": s.project_name, "shot_no": s.shot_no,
         "scene_name": s.scene_name, "characters": s.characters, "visual_desc": s.visual_desc,
         "dialogue": s.dialogue, "source_text": s.source_text, "duration": s.duration,
-        "keyframe_count": len(s.keyframes) if s.keyframes else 0, "review_status": s.review_status
+        "keyframe_count": keyframe_count, "review_status": s.review_status
     }
 
 def keyframe_to_dict(k) -> dict:
@@ -79,7 +88,7 @@ def process_novel_sync(novel_text: str, project_name: str = DEFAULT_PROJECT, pro
         try:
             items = call_llm_json(chunk, builder)
         except Exception as e:
-            print(f"❌ 第 {idx + 1} 块失败: {e}")
+            logger.exception("第 %s 块资产提取失败（跳过该块）", idx + 1)
             continue
 
         for it in items:
@@ -145,17 +154,22 @@ def process_storyboard_sync(novel_text: str, project_name: str = DEFAULT_PROJECT
                     "duration": _norm_duration(it.get("duration")),
                 })
         except Exception as e:
-            print(f"❌ 骨架失败 {idx+1}: {e}")
+            logger.exception("骨架提取失败（第 %s 块，跳过）", idx + 1)
+
+    # 非破坏性保障：如果所有分块都提取失败（merged 为空），绝不触碰既有数据。
+    if not merged:
+        raise HTTPException(status_code=400, detail="未能从文本中提取到任何镜头（LLM 全部失败），已保留原有分镜数据")
 
     db = SessionLocal()
     shot_rows = []
     try:
+        # 删除旧数据 + 插入新分镜在【同一个事务】内完成：中途任何异常整体回滚，
+        # 不会出现"旧的已删、新的没进"的中间态。
         shot_ids = [r[0] for r in db.query(Shot.id).filter(Shot.project_name == project_name).all()]
         if shot_ids:
             db.query(VideoSegment).filter(VideoSegment.shot_id.in_(shot_ids)).delete(synchronize_session=False)
             db.query(Keyframe).filter(Keyframe.shot_id.in_(shot_ids)).delete(synchronize_session=False)
         db.query(Shot).filter(Shot.project_name == project_name).delete(synchronize_session=False)
-        db.commit()
         
         for i, rec in enumerate(merged, start=1):
             shot = Shot(project_name=project_name, shot_no=f"S{i:03d}", review_status="pending", **rec)
@@ -173,7 +187,7 @@ def process_storyboard_sync(novel_text: str, project_name: str = DEFAULT_PROJECT
             items = call_llm_json("", kb, KEYFRAME_SYSTEM_PROMPT, budgets=(16384, 24576), timeout_s=1500)
             kfs = _norm_keyframes(items)
         except Exception as e:
-            print(f"⚠️ {shot_no} 关键帧请求失败: {e}")
+            logger.warning("%s 关键帧请求失败（该镜头暂时无关键帧）: %s", shot_no, e)
             continue
 
         if not kfs: continue

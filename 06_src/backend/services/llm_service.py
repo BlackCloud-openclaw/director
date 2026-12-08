@@ -1,12 +1,17 @@
 """大模型调用与提示词构造。"""
 import difflib
 import json
+import logging
 import os
 import re
 import time
 import requests
 
-LLM_URL = os.getenv("LLM_URL", "http://llamacpp-deepseek:8080/v1")
+import config
+
+logger = logging.getLogger("director.llm")
+
+LLM_URL = config.LLM_URL
 
 SYSTEM_PROMPT = (
     "你是影视资产提取器。只输出一个合法 JSON 对象，结构为 {\"items\": [...]}。"
@@ -124,7 +129,7 @@ def call_llm_json(chunk: str, build_prompt=None, system_prompt: str = SYSTEM_PRO
         except Exception as e:
             last_err = e
             wait = 10 * attempt
-            print(f"⚠️ LLM 请求/解析失败（第 {attempt} 次）: {e}")
+            logger.warning("LLM 请求/解析失败（第 %s 次）: %s", attempt, e)
             time.sleep(wait)
     raise RuntimeError(f"LLM 连续失败: {last_err}")
 

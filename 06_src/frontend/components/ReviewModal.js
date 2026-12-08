@@ -1,6 +1,6 @@
 window.ReviewModal = {
     props: ['shot', 'globalStyle'],
-    emits: ['close', 'preview'],
+    emits: ['close', 'preview', 'shot-reviewed'],
     data() {
         return { kfList: [], videoSegments: [], loading: false, batchRunning: false, batchTimer: null }
     },
@@ -27,6 +27,29 @@ window.ReviewModal = {
             finally { this.loading = false }
         },
         fmtChars(s) { try { const arr = JSON.parse(s || "[]"); return arr.join("、") || "—"; } catch (e) { return s || "—"; } },
+        async reviewShot(status) {
+            try {
+                const res = await fetch(`/api/shots/${this.shot.id}/review`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ status })
+                })
+                const data = await res.json()
+                if (!res.ok) throw new Error(data.detail || "审核失败")
+                this.$emit('shot-reviewed')
+                alert(`镜头 ${this.shot.shot_no} 已标记为「${status === 'approved' ? '通过' : '驳回'}」`)
+            } catch (e) { alert("审核失败：" + e.message) }
+        },
+        async reviewKf(kf, status) {
+            try {
+                const res = await fetch(`/api/keyframes/${kf.id}/review`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ status })
+                })
+                const data = await res.json()
+                if (!res.ok) throw new Error(data.detail || "审核失败")
+                kf.review_status = status
+            } catch (e) { alert("审核失败：" + e.message) }
+        },
         async generateVideos() {
             try {
                 const res = await fetch(`/api/shots/${this.shot.id}/generate-videos`, { method: 'POST' })
@@ -86,6 +109,8 @@ window.ReviewModal = {
                         <p class="text-gray-400 text-sm mt-1">{{ shot.visual_desc }}</p>
                     </div>
                     <div class="flex gap-2">
+                        <button @click="reviewShot('approved')" class="bg-green-700 hover:bg-green-600 text-white px-4 py-2 rounded font-bold text-sm">✅ 镜头通过</button>
+                        <button @click="reviewShot('rejected')" class="bg-red-700 hover:bg-red-600 text-white px-4 py-2 rounded font-bold text-sm">❌ 镜头驳回</button>
                         <button @click="batchRedrawAll" :disabled="batchRunning" class="bg-amber-600 hover:bg-amber-500 disabled:bg-gray-600 text-white px-4 py-2 rounded font-bold text-sm">⚡ 批量生成当前镜头关键帧</button>
                         <button @click="generateVideos" class="bg-blue-600 text-white px-4 py-2 rounded font-bold text-sm">🎬 生成当前镜头视频</button>
                         <button @click="$emit('close')" class="text-gray-400 hover:text-white px-2 text-2xl">✕</button>
@@ -96,7 +121,15 @@ window.ReviewModal = {
                     <h3 class="text-lg font-bold text-white mb-3">关键帧序列 ({{ kfList.length }} 张)</h3>
                     <div class="flex gap-4 overflow-x-auto pb-4">
                         <div v-for="kf in kfList" :key="kf.id" style="min-width: 300px; background: #111; padding: 10px; border-radius: 8px;">
-                            <p class="text-teal-400 font-bold mb-2">KF{{ kf.sequence_no }}</p>
+                            <div class="flex justify-between items-center mb-2">
+                                <p class="text-teal-400 font-bold">KF{{ kf.sequence_no }}</p>
+                                <span v-if="kf.review_status === 'approved'" class="bg-green-900 text-green-300 text-xs px-1.5 py-0.5 rounded">通过</span>
+                                <span v-else-if="kf.review_status === 'rejected'" class="bg-red-900 text-red-300 text-xs px-1.5 py-0.5 rounded">驳回</span>
+                            </div>
+                            <div class="flex gap-1 mb-2">
+                                <button @click="reviewKf(kf, 'approved')" class="flex-1 bg-green-800 hover:bg-green-700 text-white text-xs px-1 py-0.5 rounded">通过</button>
+                                <button @click="reviewKf(kf, 'rejected')" class="flex-1 bg-red-800 hover:bg-red-700 text-white text-xs px-1 py-0.5 rounded">驳回</button>
+                            </div>
                             <div class="h-48 bg-black flex items-center justify-center mb-2 rounded overflow-hidden relative">
                                 <img v-if="kf.image_path" :src="'/assets/' + kf.image_path" style="width: 100%; height: 100%; object-fit: cover; cursor: zoom-in;" @click="$emit('preview', kf.image_path)">
                                 <span v-else class="text-gray-600">尚未生成</span>

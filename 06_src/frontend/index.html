@@ -5,9 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="icon" href="data:,">
     <title>Director - 资产 / 分镜审核台</title>
-    <!-- 换回官方源，并加上备用样式，即使 Tailwind 挂掉页面也不会崩 -->
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <!-- 依赖已本地化（vendor/），内网/断外网环境也能正常渲染，不再依赖 CDN -->
+    <script src="vendor/tailwind.js"></script>
+    <script src="vendor/vue.global.prod.js"></script>
     <style>
         body { background-color: #121212; color: #e5e7eb; font-family: sans-serif; margin: 0; padding: 20px; }
         ::-webkit-scrollbar { width: 8px; height: 8px; }
@@ -35,7 +35,7 @@
     <div id="app" class="max-w-7xl mx-auto">
         <header class="flex justify-between items-center mb-6 pb-4 border-b border-gray-700">
             <h1 class="text-3xl font-bold text-white">🎬 Director 控制台</h1>
-            <span class="text-gray-400">当前项目：仙葫</span>
+            <span class="text-gray-400">当前项目：{{ projectName }}</span>
         </header>
 
         <!-- 输入区 -->
@@ -56,7 +56,11 @@
                     {{ isStoryboarding ? 'AI 正在生成分镜...' : '🎬 生成分镜表' }}
                 </button>
             </div>
-            <p v-if="progressMsg" class="text-sm text-gray-400 mt-3">⏳ {{ progressMsg }}</p>
+            <div v-if="progressMsg || currentJobId" class="flex items-center gap-3 mt-3">
+                <p class="text-sm text-gray-400">⏳ {{ progressMsg }}</p>
+                <button v-if="currentJobId" @click="cancelCurrentJob"
+                        class="px-3 py-1 bg-red-700 hover:bg-red-600 text-white text-sm font-bold rounded">✕ 取消任务</button>
+            </div>
         </div>
 
         <!-- Tab 切换 -->
@@ -71,12 +75,12 @@
         </div>
 
         <!-- 引入的组件 -->
-        <asset-table v-show="activeTab === 'assets'" :assets="assets" :is-extracting="isExtracting" :is-storyboarding="isStoryboarding" :generating-id="generatingId" :batch-running="batchRunning" @generate="generateImage" @edit="openAssetEdit" @preview="previewImage" @refresh="fetchAssets"></asset-table>
+        <asset-table v-show="activeTab === 'assets'" :assets="assets" :is-extracting="isExtracting" :is-storyboarding="isStoryboarding" :generating-id="generatingId" :batch-running="batchRunning" @generate="generateImage" @edit="openAssetEdit" @preview="previewImage" @refresh="fetchAssets" @review-status="setAssetReview"></asset-table>
         
         <shot-table v-show="activeTab === 'shots'" :shots="shots" @review="openReview" @edit="openShotEdit"></shot-table>
 
         <!-- 弹窗组件 -->
-        <review-modal :shot="reviewingShot" :global-style="globalStyle" @close="reviewingShot = null" @preview="previewImage"></review-modal>
+        <review-modal :shot="reviewingShot" :global-style="globalStyle" @close="reviewingShot = null" @preview="previewImage" @shot-reviewed="fetchShots"></review-modal>
 
         <!-- 全屏图片预览 -->
         <div v-if="previewSrc" class="fixed inset-0 z-[70] bg-black/90 flex items-center justify-center p-6 cursor-zoom-out" @click="previewSrc = null">
@@ -132,6 +136,7 @@
             setup() {
                 const assets = ref([])
                 const shots = ref([])
+                const projectName = ref("...")
                 const novelText = ref("")
                 const isExtracting = ref(false)
                 const isStoryboarding = ref(false)
@@ -144,6 +149,18 @@
                 const globalStyle = ref("(masterpiece, best quality, 3D Chinese anime style:1.2), Xianxia, ancient Chinese aesthetic, traditional Hanfu, ancient Chinese clothes, ")
                 const editingAsset = ref(null)
                 const editForm = ref({ asset_type: "", name: "", description: "", image_prompt: "" })
+                const currentJobId = ref(null)
+
+                // 协作式取消：后端把任务置为 cancelled，批处理循环在下一条目前退出
+                const cancelCurrentJob = async () => {
+                    if (!currentJobId.value) return
+                    try {
+                        const res = await fetch(`/api/job/${currentJobId.value}/cancel`, { method: 'POST' })
+                        const data = await res.json()
+                        if (!res.ok) throw new Error(data.detail || "取消失败")
+                        progressMsg.value = "已请求取消，等待当前步骤结束..."
+                    } catch (e) { alert("取消失败：" + e.message) }
+                }
 
                 const previewImage = (p) => { previewSrc.value = p ? `/assets/${p}` : null }
 
@@ -162,14 +179,18 @@
                 }
 
                 const pollJob = async (jobId, label) => {
+                    currentJobId.value = jobId
+                    try {
                     while (true) {
                         await new Promise(r => setTimeout(r, 4000))
                         const res = await fetch(`/api/job/${jobId}`)
                         const data = await res.json()
                         if (data.progress) progressMsg.value = `${label}：${data.progress}`
                         if (data.status === 'done') { alert(data.message); return data.result; }
+                        if (data.status === 'cancelled') throw new Error("任务已取消")
                         if (data.status === 'error') throw new Error(data.error || "处理失败")
                     }
+                    } finally { currentJobId.value = null }
                 }
 
                 const extractAssets = async () => {
@@ -240,10 +261,32 @@
                             body: JSON.stringify({ global_style: globalStyle.value })
                         })
                         const data = await res.json()
-                        if (!res.ok) throw new Error(data.detail)
+                        if (!res.ok) throw new Error(data.detail || "启动失败")
+                        await pollJob(data.job_id, `资产「${asset.name}」出图`)
                         fetchAssets()
                     } catch (e) { alert("图片生成失败：" + e.message) } 
                     finally { generatingId.value = null }
+                }
+
+                // 导演审核：资产 / 分镜 / 关键帧通用（review_status 闭环）
+                const setAssetReview = async (asset, status) => {
+                    try {
+                        const res = await fetch(`/api/assets/${asset.id}/review`, {
+                            method: 'POST', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ status })
+                        })
+                        const data = await res.json()
+                        if (!res.ok) throw new Error(data.detail || "审核失败")
+                        asset.review_status = status
+                    } catch (e) { alert("审核失败：" + e.message) }
+                }
+
+                const fetchConfig = async () => {
+                    try {
+                        const res = await fetch('/api/config')
+                        const data = await res.json()
+                        if (data.project_name) projectName.value = data.project_name
+                    } catch (e) { projectName.value = "未知" }
                 }
 
                 const openAssetEdit = (asset) => {
@@ -279,16 +322,18 @@
                         })
                         const data = await res.json()
                         if (!res.ok) throw new Error(data.detail || "启动失败")
-                        alert("批量生成任务已启动，请等待后台逐张生成，稍后刷新表格查看。")
+                        // 接入统一 job 轮询：实时进度 + 可取消（后端逐张检查取消标志）
+                        await pollJob(data.job_id, '批量出图')
+                        await fetchAssets()
                     } catch (e) { alert("批量生成启动失败：" + e.message) }
                     finally { batchRunning.value = false }
                 }
                 const openShotEdit = (shot) => { alert("分镜重置功能开发中") }
                 const openReview = (shot) => { reviewingShot.value = shot }
 
-                onMounted(() => { fetchAssets(); fetchShots(); })
+                onMounted(() => { fetchConfig(); fetchAssets(); fetchShots(); })
 
-                return { assets, shots, novelText, isExtracting, isStoryboarding, activeTab, progressMsg, generatingId, batchRunning, reviewingShot, previewSrc, globalStyle, editingAsset, editForm, previewImage, fetchAssets, extractAssets, generateStoryboard, generateImage, generateAllAssets, openAssetEdit, saveAssetEdit, openShotEdit, openReview }
+                return { projectName, assets, shots, novelText, isExtracting, isStoryboarding, activeTab, progressMsg, generatingId, batchRunning, reviewingShot, previewSrc, globalStyle, editingAsset, editForm, currentJobId, cancelCurrentJob, previewImage, fetchAssets, fetchShots, extractAssets, generateStoryboard, generateImage, generateAllAssets, openAssetEdit, saveAssetEdit, openShotEdit, openReview, setAssetReview }
             }
         }).mount('#app')
     </script>
