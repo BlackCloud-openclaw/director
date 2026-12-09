@@ -11,6 +11,7 @@ def _make_legacy_db():
         conn.execute(text("CREATE TABLE assets (id INTEGER PRIMARY KEY, name VARCHAR(100), reference_image_path VARCHAR(500))"))
         conn.execute(text("CREATE TABLE shots (id INTEGER PRIMARY KEY, shot_no VARCHAR(20))"))
         conn.execute(text("CREATE TABLE keyframes (id INTEGER PRIMARY KEY, shot_id INTEGER, image_prompt TEXT)"))
+        conn.execute(text("CREATE TABLE video_segments (id INTEGER PRIMARY KEY, shot_id INTEGER, start_frame_id INTEGER, end_frame_id INTEGER, video_path VARCHAR(500), review_status VARCHAR(20))"))
     return engine
 
 
@@ -24,10 +25,13 @@ def test_migrations_upgrade_legacy_and_idempotent():
     assert "reference_image_path" not in cols_a  # 已改名
 
     cols_k = {c["name"] for c in inspect(engine).get_columns("keyframes")}
-    assert {"referenced_assets", "is_continuous", "image_prompt_cn", "referenced_asset_ids"} <= cols_k
+    assert {"referenced_assets", "is_continuous", "image_prompt_cn", "referenced_asset_ids", "ai_review"} <= cols_k
 
     cols_s = {c["name"] for c in inspect(engine).get_columns("shots")}
     assert {"stitched_path", "narration"} <= cols_s  # v3：成片路径 + 旁白
+
+    cols_v = {c["name"] for c in inspect(engine).get_columns("video_segments")}
+    assert "ai_review" in cols_v  # v5：视频片段 AI 审核结果
 
     with engine.begin() as conn:
         rows = conn.execute(text("SELECT version FROM schema_migrations ORDER BY version")).fetchall()

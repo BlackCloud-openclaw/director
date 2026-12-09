@@ -1,7 +1,6 @@
 from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, ForeignKey, Boolean
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship
 from datetime import datetime, timezone
-import os
 
 import config
 
@@ -74,6 +73,7 @@ class Keyframe(Base):
     referenced_assets = Column(String(500), default="")                 # 出图垫图溯源：用到的资产名，如 "焦飞, 邋遢老道"
     referenced_asset_ids = Column(String(500), default="")              # 垫图资产 ID 溯源（逗号分隔），改名/合并后仍可精确回溯
     is_continuous = Column(Boolean, default=True, index=True)           # 与上一帧能否连贯生成视频：True=微动作连续；False=转镜头/景别切换/时间跳跃（硬切）
+    ai_review = Column(Text, default="")                                 # AI 视觉审核结果 JSON（verdict/score/issues/note，空=未审核）
     review_status = Column(String(20), default="pending", index=True)   # pending / approved / rejected
     created_at = Column(DateTime, default=utcnow)
 
@@ -87,6 +87,7 @@ class VideoSegment(Base):
     start_frame_id = Column(Integer, ForeignKey("keyframes.id"))      # 起始帧（KF1）
     end_frame_id = Column(Integer, ForeignKey("keyframes.id"))        # 结束帧（KF2）
     video_path = Column(String(500), default="")                      # 视频相对路径（如 video/xxx.mp4）
+    ai_review = Column(Text, default="")                               # AI 视觉审核结果 JSON（verdict/score/issues/note，空=未审核）
     review_status = Column(String(20), default="pending", index=True) # pending / approved / rejected
     created_at = Column(DateTime, default=utcnow)
 

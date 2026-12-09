@@ -46,10 +46,18 @@ Schema 演进统一走 `06_src/backend/db_migrations.py`（版本化、幂等、
   **重复执行会自动跳过已有成片的帧对**，只补缺失/失败段，不产生重复记录。审片弹窗内可看进度、取消、逐段审核。
   关键帧卡片可切换"连续/硬切"标记（`POST /api/keyframes/{id}/update` 传 `is_continuous`），硬切帧对不参与视频接龙。
   单段重绘：`POST /api/video_segments/{id}/regenerate`（原地更新路径并重置为待审）。
+  成片审核与自动修复：审片弹窗"镜头成片"播放器旁可 ✅通过 / ❌驳回并自动修复；
+  `POST /api/shots/{id}/auto-repair` 会补齐缺失/损坏的片段（完好的段保留不重渲染）、重新拼接成片，并把镜头重置为待审。
 - 镜头成片：`POST /api/shots/{id}/stitch` 把该镜头全部视频片段按帧序用 ffmpeg concat 拼接为
   `video/shot_{id}_{ts}.mp4`（流复制优先、失败自动重编码），路径回写 `shots.stitched_path`；审片弹窗一键拼接并播放。
 - 台词与旁白：分镜提取时 LLM 同时产出 `dialogue`（台词数组）与 `narration`（旁白文本），
   审片弹窗展示旁白，分镜编辑弹窗可手动修正。
+- AI 视觉审核：`POST /api/keyframes/{id}/visual-review`（单帧）与 `POST /api/shots/{id}/visual-review`（整镜头批量），
+  用 llamacpp-qwen 多模态接口核对生成图与镜头描述/人物一致性/画面质量，结果（pass/fail + 分数 + 问题列表）持久化在 `keyframes.ai_review`；
+  审片弹窗逐帧 🤖 按钮或"AI 视觉审核全部"一键批量。端点可用环境变量 `VISION_URL` 覆盖（默认回退 `LLM_URL`，qwen 已挂 mmproj）。
+- AI 视频片段审核：`POST /api/video_segments/{id}/visual-review`（单段）与 `POST /api/shots/{id}/visual-review-segments`（整镜头批量），
+  ffmpeg 从片段均匀抽取最多 4 帧（避开首尾 10%）后多图一次送审，核对主体一致性/运动合理性/画面质量/内容匹配，
+  结果持久化在 `video_segments.ai_review`；审片弹窗"视频片段"区逐段 🤖 按钮或"AI 审核全部片段"批量。
 - 所有 ComfyUI 生成经全局 GPU 串行闸门排队，避免并发打爆显存。
 - 孤儿文件清理：`POST /api/maintenance/gc-orphans`，默认 `{"dry_run": true}` 只演练；
   确认后用 `{"dry_run": false, "older_than_days": 7}` 执行。
@@ -59,6 +67,9 @@ Schema 演进统一走 `06_src/backend/db_migrations.py`（版本化、幂等、
 cd 06_src/backend
 pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest tests/ -q
+
+# 前端模板编译自检（捕获 Vue 模板语法错误，如模板字符串内转义符导致的整页挂载失败）
+node 06_src/frontend/check_templates.js
 ```
 
 ## 🚀 常用命令

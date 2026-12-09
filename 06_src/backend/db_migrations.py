@@ -76,11 +76,33 @@ def _m3_shot_stitch_and_narration(engine):
             conn.execute(text("ALTER TABLE shots ADD COLUMN narration TEXT DEFAULT ''"))
 
 
+def _m4_keyframe_ai_review(engine):
+    """v4：关键帧增加 AI 视觉审核结果列（JSON 字符串，空=未审核）。"""
+    insp = sa_inspect(engine)
+    if "keyframes" not in insp.get_table_names():
+        return
+    if "ai_review" not in _columns(insp, "keyframes"):
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE keyframes ADD COLUMN ai_review TEXT DEFAULT ''"))
+
+
+def _m5_video_segment_ai_review(engine):
+    """v5：视频片段增加 AI 视觉审核结果列（JSON 字符串，空=未审核）。"""
+    insp = sa_inspect(engine)
+    if "video_segments" not in insp.get_table_names():
+        return
+    if "ai_review" not in _columns(insp, "video_segments"):
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE video_segments ADD COLUMN ai_review TEXT DEFAULT ''"))
+
+
 # 版本号必须单调递增；新迁移追加到末尾。
 MIGRATIONS = [
     (1, "对齐历史遗留 schema（原 main.migrate_schema）", _m1_align_legacy_schema),
     (2, "keyframes 增加 referenced_asset_ids", _m2_keyframe_referenced_ids),
     (3, "shots 增加 stitched_path / narration", _m3_shot_stitch_and_narration),
+    (4, "keyframes 增加 ai_review", _m4_keyframe_ai_review),
+    (5, "video_segments 增加 ai_review", _m5_video_segment_ai_review),
 ]
 
 

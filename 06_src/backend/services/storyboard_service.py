@@ -1,9 +1,8 @@
+import json
 import logging
-import traceback
 from fastapi import HTTPException
 from database import SessionLocal, Asset, Shot, Keyframe, VideoSegment
 from models.schemas import DEFAULT_PROJECT
-import config
 
 from services.llm_service import (
     chunk_text, call_llm_json, make_asset_prompt_builder, make_shot_prompt_builder,
@@ -54,6 +53,13 @@ def shot_to_dict(s, keyframe_count=None) -> dict:
     }
 
 def keyframe_to_dict(k) -> dict:
+    ai_review = None
+    raw = getattr(k, "ai_review", "") or ""
+    if raw:
+        try:
+            ai_review = json.loads(raw)
+        except Exception:
+            ai_review = None
     return {
         "id": k.id,
         "shot_id": k.shot_id,
@@ -64,9 +70,17 @@ def keyframe_to_dict(k) -> dict:
         "referenced_assets": k.referenced_assets or "",
         "is_continuous": bool(k.is_continuous) if k.is_continuous is not None else True,
         "review_status": k.review_status or "pending",
+        "ai_review": ai_review,
     }
 
 def video_segment_to_dict(v) -> dict:
+    ai_review = None
+    raw = getattr(v, "ai_review", "") or ""
+    if raw:
+        try:
+            ai_review = json.loads(raw)
+        except Exception:
+            ai_review = None
     return {
         "id": v.id,
         "shot_id": v.shot_id,
@@ -74,6 +88,7 @@ def video_segment_to_dict(v) -> dict:
         "end_frame_id": v.end_frame_id,
         "video_path": v.video_path or "",
         "review_status": v.review_status or "pending",
+        "ai_review": ai_review,
     }
 
 def process_novel_sync(novel_text: str, project_name: str = DEFAULT_PROJECT, progress_cb=None):
@@ -89,7 +104,7 @@ def process_novel_sync(novel_text: str, project_name: str = DEFAULT_PROJECT, pro
         if progress_cb: progress_cb(f"正在提取第 {idx + 1}/{len(chunks)} 块...")
         try:
             items = call_llm_json(chunk, builder)
-        except Exception as e:
+        except Exception:
             logger.exception("第 %s 块资产提取失败（跳过该块）", idx + 1)
             continue
 
@@ -156,7 +171,7 @@ def process_storyboard_sync(novel_text: str, project_name: str = DEFAULT_PROJECT
                     "source_text": str(it.get("source_text") or "").strip()[:500],
                     "duration": _norm_duration(it.get("duration")),
                 })
-        except Exception as e:
+        except Exception:
             logger.exception("骨架提取失败（第 %s 块，跳过）", idx + 1)
 
     # 非破坏性保障：如果所有分块都提取失败（merged 为空），绝不触碰既有数据。

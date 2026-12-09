@@ -19,11 +19,6 @@ class NovelInput(BaseModel):
     project_name: str = DEFAULT_PROJECT
 
 
-class AssetPromptUpdate(BaseModel):
-    image_prompt: str = ""
-    image_prompt_cn: str = ""
-
-
 class AssetUpdate(BaseModel):
     """重置/编辑资产：类型、名称、中文描述、英文 image_prompt。"""
     asset_type: str = ""

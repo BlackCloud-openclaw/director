@@ -179,3 +179,10 @@ def test_shot_update_narration(seeded):
     row = next(s for s in r.json() if s["id"] == sid)
     assert row["narration"] == "夜风吹过破庙。"
     assert "stitched_path" in row
+
+
+def test_visual_review_endpoints_404(seeded):
+    assert client.post("/api/keyframes/999999/visual-review").status_code == 404
+    assert client.post("/api/shots/999999/visual-review").status_code == 404
+    assert client.post("/api/video_segments/999999/visual-review").status_code == 404
+    assert client.post("/api/shots/999999/visual-review-segments").status_code == 404

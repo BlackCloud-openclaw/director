@@ -35,7 +35,6 @@ services:
       - DATABASE_URL=postgresql://director:${DIRECTOR_DB_PASSWORD:-director_pass}@director-db:5432/director_db
       - COMFYUI_URL=http://comfyui:8188
       - LLM_URL=http://llamacpp-qwen:8080/v1
-      - VL_URL=http://llamacpp-qwen-vl:8080/v1
       - DIRECTOR_API_TOKEN=${DIRECTOR_API_TOKEN:-}
       - PYTHONUNBUFFERED=1
     volumes:

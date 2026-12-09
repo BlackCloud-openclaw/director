@@ -23,7 +23,8 @@ DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://director:director_pass@di
 
 COMFYUI_URL = os.getenv("COMFYUI_URL", "http://comfyui:8188").rstrip("/")
 LLM_URL = os.getenv("LLM_URL", "http://llamacpp-qwen:8080/v1").rstrip("/")
-VL_URL = os.getenv("VL_URL", "").rstrip("/")
+# 视觉审核端点：优先独立 VL 服务；未配置则回退主 LLM（llamacpp-qwen 已挂 mmproj，具备多模态能力）
+VISION_URL = (os.getenv("VISION_URL", "").rstrip("/") or LLM_URL)
 
 # ---------------------------------------------------------------- 目录解析
 def _first_existing(candidates):

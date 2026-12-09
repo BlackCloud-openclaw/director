@@ -12,7 +12,8 @@ import time
 
 import imageio_ffmpeg
 
-from database import SessionLocal, Shot, VideoSegment
+from database import SessionLocal, Shot, Keyframe, VideoSegment
+from services.comfyui_service import _generate_video_segment
 import config
 
 logger = logging.getLogger("director.stitch")
@@ -100,3 +101,94 @@ def stitch_shot_videos(shot_id: int) -> dict:
         db.close()
     logger.info("镜头 #%s 成片拼接完成：%s（%d 段）", shot_id, rel, len(paths))
     return {"stitched_path": rel, "segments": len(paths)}
+
+
+def auto_repair_shot(shot_id: int, progress_cb=None) -> dict:
+    """自动修复重剪：补齐缺失/损坏的片段 → 重新拼接成片 → 审核状态重置为 pending。
+
+    修复规则（与批量生成的配对逻辑一致）：
+    - is_continuous=true 的相邻关键帧对视为应有成片片段；
+    - 片段文件完好 → 保留不动（不重渲染，省 GPU）；
+    - 片段行存在但文件缺失/为空 → 原地重新生成并更新路径；
+    - 片段行不存在 → 新建；
+    - 重新生成仍失败 → 清空该行 video_path（拼接时自动跳过，下次修复会再试）。
+    """
+    db = SessionLocal()
+    try:
+        shot = db.get(Shot, shot_id)
+        if not shot:
+            raise ValueError("分镜不存在")
+        kfs = db.query(Keyframe).filter(Keyframe.shot_id == shot_id)\
+                .order_by(Keyframe.sequence_no.asc()).all()
+        seg_map = {(s.start_frame_id, s.end_frame_id): s
+                   for s in db.query(VideoSegment).filter(VideoSegment.shot_id == shot_id).all()}
+    finally:
+        db.close()
+
+    expected = []
+    for i in range(len(kfs) - 1):
+        sk, ek = kfs[i], kfs[i + 1]
+        cont = bool(ek.is_continuous) if ek.is_continuous is not None else True
+        if cont:
+            expected.append((sk, ek))
+    if not expected:
+        raise ValueError("该镜头没有可用的连续关键帧对，无法修复")
+
+    vdir = config.CLIPS_VIDEO_DIR
+    kept, regenerated, failed = 0, 0, []
+    for idx, (sk, ek) in enumerate(expected):
+        label = f"KF{sk.sequence_no}-KF{ek.sequence_no}"
+        if progress_cb:
+            progress_cb(f"检查片段 {idx + 1}/{len(expected)}：{label}...")
+        seg = seg_map.get((sk.id, ek.id))
+        file_ok = False
+        if seg and (seg.video_path or "").strip():
+            p = os.path.join(vdir, os.path.basename(seg.video_path))
+            file_ok = os.path.isfile(p) and os.path.getsize(p) > 0
+        if file_ok:
+            kept += 1
+            continue
+        try:
+            rel = _generate_video_segment(shot, sk, ek)
+            db = SessionLocal()
+            try:
+                if seg:
+                    # seg 来自已关闭的会话（detached），必须在新会话里按主键重查再改
+                    row = db.get(VideoSegment, seg.id)
+                    if row:
+                        row.video_path = rel
+                else:
+                    db.add(VideoSegment(shot_id=shot_id, start_frame_id=sk.id,
+                                        end_frame_id=ek.id, video_path=rel))
+                db.commit()
+            finally:
+                db.close()
+            regenerated += 1
+        except Exception as e:
+            failed.append({"pair": label, "error": str(e)[:200]})
+            logger.exception("自动修复片段 %s 生成失败", label)
+            if seg is not None:
+                # 清空坏路径：拼接时跳过该段，且下次修复会重试
+                db = SessionLocal()
+                try:
+                    row = db.get(VideoSegment, seg.id)
+                    if row:
+                        row.video_path = ""
+                    db.commit()
+                finally:
+                    db.close()
+
+    stitched = stitch_shot_videos(shot_id)
+
+    # 内容已变 → 镜头回到待审状态，导演重新把关
+    db = SessionLocal()
+    try:
+        s = db.get(Shot, shot_id)
+        if s:
+            s.review_status = "pending"
+            db.commit()
+    finally:
+        db.close()
+
+    logger.info("镜头 #%s 自动修复重剪完成：保留 %d、重生成 %d、失败 %d", shot_id, kept, regenerated, len(failed))
+    return {"kept": kept, "regenerated": regenerated, "failed": failed, **stitched}

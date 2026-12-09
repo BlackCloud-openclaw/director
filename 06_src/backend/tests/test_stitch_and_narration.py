@@ -71,10 +71,7 @@ def test_stitch_orders_by_frame_and_writes_back(stitch_env, monkeypatch):
 
     assert result["segments"] == 2
     assert result["stitched_path"].startswith("video/shot_")
-    # concat 列表文件里 a_first 必须排在 b_second 前面（按 start_frame_id 排序）
-    list_arg = seen_cmds[0][seen_cmds[0].index("-i") + 1]
-    content = open(list_arg, encoding="utf-8").read() if os.path.exists(list_arg) else ""
-    # 列表文件在调用后已删除，改为直接验证收集顺序：重跑收集函数
+    # concat 列表文件在调用后已删除，直接验证收集顺序：按 start_frame_id 排序
     _, paths = vs._collect_segment_paths(shot_id)
     assert [os.path.basename(p) for p in paths] == ["a_first.mp4", "b_second.mp4"]
 

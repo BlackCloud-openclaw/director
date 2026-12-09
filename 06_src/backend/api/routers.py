@@ -14,7 +14,7 @@ from models.schemas import (
     GenerateRequest, GcOrphansRequest, ShotUpdate, KeyframePromptUpdate,
     VALID_REVIEW_STATUSES,
 )
-from services.jobs import _new_job, _job_update, _run_job, get_job_dict, request_cancel, is_cancelled
+from services.jobs import _new_job, _job_update, _run_job, get_job_dict, request_cancel, is_cancelled, _progress_cb
 from services.comfyui_service import (
     _comfyui_generate_one, _generate_keyframe_image, _generate_video_segment,
     GENERATED_DIR, _clips_video_dir,
@@ -23,7 +23,11 @@ from services.storyboard_service import (
     process_novel_sync, process_storyboard_sync,
     shot_to_dict, keyframe_to_dict, video_segment_to_dict,
 )
-from services.video_stitch import stitch_shot_videos
+from services.video_stitch import stitch_shot_videos, auto_repair_shot
+# 注意：不能叫 review_keyframe —— 与下方审核路由同名会遮蔽导入，导致 AI 审核调到路由函数
+from services.vision_review import review_keyframe as run_visual_review
+# 同理不能叫 review_video_segment（下方有同名人工审核路由）
+from services.vision_review import review_video_segment as review_seg_ai
 
 logger = logging.getLogger("director.api")
 
@@ -218,7 +222,6 @@ def run_batch_images(jid: str, global_style: str = ""):
         finally:
             db.close()
 
-        skipped_no_prompt = [name for _id, name, p in todo if not p]
         todo = [(i, n, p) for i, n, p in todo if p]
         total = len(todo)
         _job_update(jid, progress=f"批量出图开始：共 {total} 个资产待生成..." if total else "没有需要生成的资产",
@@ -341,6 +344,31 @@ def stitch_shot(background_tasks: BackgroundTasks, shot_id: int):
     background_tasks.add_task(_run_stitch_job, jid, shot_id)
     return {"message": "拼接任务已启动", "job_id": jid}
 
+def _run_auto_repair_job(jid: str, shot_id: int):
+    try:
+        result = auto_repair_shot(shot_id, progress_cb=_progress_cb(jid))
+        msg = f"自动修复重剪完成：保留 {result['kept']} 段、重生成 {result['regenerated']} 段"
+        if result["failed"]: msg += f"，失败 {len(result['failed'])} 段"
+        _job_update(jid, status="done", progress="", message=msg, result=result)
+    except ValueError as e:
+        _job_update(jid, status="error", error=str(e))
+    except Exception as e:
+        logger.exception("镜头 #%s 自动修复重剪失败", shot_id)
+        _job_update(jid, status="error", error=f"自动修复失败: {e}")
+
+@router.post("/api/shots/{shot_id}/auto-repair")
+def auto_repair_shot_endpoint(background_tasks: BackgroundTasks, shot_id: int):
+    """成片审核驳回后的自动修复：补齐缺失/损坏片段 → 重新拼接 → 镜头回到待审。"""
+    db = SessionLocal()
+    try:
+        shot = db.get(Shot, shot_id)
+        if not shot: raise HTTPException(status_code=404, detail="分镜不存在")
+    finally:
+        db.close()
+    jid = _new_job("auto_repair")
+    background_tasks.add_task(_run_auto_repair_job, jid, shot_id)
+    return {"message": "自动修复任务已启动", "job_id": jid}
+
 @router.get("/api/shots/{shot_id}/keyframes")
 def get_shot_keyframes(shot_id: int):
     db = SessionLocal()
@@ -400,6 +428,148 @@ def generate_keyframe_image(keyframe_id: int, background_tasks: BackgroundTasks,
     jid = _new_job("single_keyframe_image")
     background_tasks.add_task(_run_single_keyframe_job, jid, keyframe_id, global_style)
     return {"message": "关键帧出图任务已启动", "job_id": jid}
+
+def _run_single_vision_job(jid: str, keyframe_id: int):
+    try:
+        result = run_visual_review(keyframe_id)
+        _job_update(jid, status="done", progress="完成",
+                    message=f"AI 审核：{result['verdict']}（{result['score']} 分）", result=result)
+    except ValueError as e:
+        _job_update(jid, status="error", error=str(e))
+    except Exception as e:
+        logger.exception("关键帧 #%s AI 视觉审核失败", keyframe_id)
+        _job_update(jid, status="error", error=f"AI 审核失败: {e}")
+
+@router.post("/api/keyframes/{keyframe_id}/visual-review")
+def visual_review_keyframe(keyframe_id: int, background_tasks: BackgroundTasks):
+    """单帧 AI 视觉审核（llamacpp-qwen 多模态）：结果持久化在 keyframes.ai_review。"""
+    db = SessionLocal()
+    try:
+        kf = db.get(Keyframe, keyframe_id)
+        if not kf: raise HTTPException(status_code=404, detail="关键帧不存在")
+    finally:
+        db.close()
+    jid = _new_job("keyframe_visual_review")
+    background_tasks.add_task(_run_single_vision_job, jid, keyframe_id)
+    return {"message": "AI 审核任务已启动", "job_id": jid}
+
+def run_shot_vision_batch(jid: str, shot_id: int):
+    """整镜头批量 AI 视觉审核：逐帧串行（视觉模型单并发），支持协作式取消。"""
+    db = SessionLocal()
+    try:
+        shot = db.get(Shot, shot_id)
+        if not shot:
+            _job_update(jid, status="error", error="分镜不存在"); return
+        kfs = [(k.id, k.sequence_no, bool((k.image_path or "").strip()))
+               for k in db.query(Keyframe).filter(Keyframe.shot_id == shot_id)
+               .order_by(Keyframe.sequence_no.asc()).all()]
+    finally:
+        db.close()
+    todo = [(kid, seq) for kid, seq, has_img in kfs if has_img]
+    skipped = len(kfs) - len(todo)
+    total = len(todo)
+    _job_update(jid, progress=f"AI 视觉审核开始：共 {total} 帧待审..." if total else "没有已生成图片的关键帧")
+
+    ok, failed = [], []
+    for idx, (kid, seq) in enumerate(todo):
+        if is_cancelled(jid):
+            _job_update(jid, status="cancelled", progress="", message=f"任务已取消：已完成 {len(ok)} 帧")
+            return
+        _job_update(jid, progress=f"正在 AI 审核第 {idx + 1}/{total} 帧：KF{seq}...")
+        try:
+            result = run_visual_review(kid)
+            ok.append({"id": kid, "sequence_no": seq, **result})
+        except Exception as e:
+            failed.append({"id": kid, "sequence_no": seq, "error": str(e)[:200]})
+            logger.exception("关键帧 #%s AI 审核失败", kid)
+    msg = f"AI 审核完成：{len(ok)} 帧"
+    if failed: msg += f"，失败 {len(failed)} 帧"
+    if skipped: msg += f"，跳过未生成 {skipped} 帧"
+    _job_update(jid, status="done", message=msg, progress="", result={"ok": ok, "failed": failed, "skipped": skipped})
+
+@router.post("/api/shots/{shot_id}/visual-review")
+def visual_review_shot(shot_id: int, background_tasks: BackgroundTasks):
+    """整镜头批量 AI 视觉审核（只审已生成图片的关键帧）。"""
+    db = SessionLocal()
+    try:
+        shot = db.get(Shot, shot_id)
+        if not shot: raise HTTPException(status_code=404, detail="分镜不存在")
+    finally:
+        db.close()
+    jid = _new_job("batch_visual_review")
+    background_tasks.add_task(run_shot_vision_batch, jid, shot_id)
+    return {"message": "批量 AI 审核任务已启动", "job_id": jid}
+
+def _run_single_video_seg_vision_job(jid: str, segment_id: int):
+    try:
+        result = review_seg_ai(segment_id)
+        _job_update(jid, status="done", progress="完成",
+                    message=f"AI 审核：{result['verdict']}（{result['score']} 分）", result=result)
+    except ValueError as e:
+        _job_update(jid, status="error", error=str(e))
+    except Exception as e:
+        logger.exception("视频片段 #%s AI 视觉审核失败", segment_id)
+        _job_update(jid, status="error", error=f"AI 审核失败: {e}")
+
+@router.post("/api/video_segments/{segment_id}/visual-review")
+def visual_review_video_segment(segment_id: int, background_tasks: BackgroundTasks):
+    """单片段 AI 视觉审核：ffmpeg 均匀抽帧后多图送审，结果持久化在 video_segments.ai_review。"""
+    db = SessionLocal()
+    try:
+        seg = db.get(VideoSegment, segment_id)
+        if not seg: raise HTTPException(status_code=404, detail="视频片段不存在")
+    finally:
+        db.close()
+    jid = _new_job("video_segment_visual_review")
+    background_tasks.add_task(_run_single_video_seg_vision_job, jid, segment_id)
+    return {"message": "AI 审核任务已启动", "job_id": jid}
+
+def run_shot_segments_vision_batch(jid: str, shot_id: int):
+    """整镜头批量视频片段 AI 审核：逐段串行，只审已有视频文件的片段，支持协作式取消。"""
+    db = SessionLocal()
+    try:
+        shot = db.get(Shot, shot_id)
+        if not shot:
+            _job_update(jid, status="error", error="分镜不存在"); return
+        segs = [(v.id, v.start_frame_id, (v.video_path or "").strip())
+                for v in db.query(VideoSegment).filter(VideoSegment.shot_id == shot_id)
+                .order_by(VideoSegment.start_frame_id.asc()).all()]
+    finally:
+        db.close()
+    todo = [(vid, sfid) for vid, sfid, vp in segs if vp and os.path.isfile(os.path.join(config.CLIPS_VIDEO_DIR, os.path.basename(vp)))]
+    skipped = len(segs) - len(todo)
+    total = len(todo)
+    _job_update(jid, progress=f"视频片段 AI 审核开始：共 {total} 段待审..." if total else "没有已生成视频的视频片段")
+
+    ok, failed = [], []
+    for idx, (vid, sfid) in enumerate(todo):
+        if is_cancelled(jid):
+            _job_update(jid, status="cancelled", progress="", message=f"任务已取消：已完成 {len(ok)} 段")
+            return
+        _job_update(jid, progress=f"正在 AI 审核第 {idx + 1}/{total} 段...")
+        try:
+            result = review_seg_ai(vid)
+            ok.append({"id": vid, "start_frame_id": sfid, **result})
+        except Exception as e:
+            failed.append({"id": vid, "start_frame_id": sfid, "error": str(e)[:200]})
+            logger.exception("视频片段 #%s AI 审核失败", vid)
+    msg = f"AI 审核完成：{len(ok)} 段"
+    if failed: msg += f"，失败 {len(failed)} 段"
+    if skipped: msg += f"，跳过未生成 {skipped} 段"
+    _job_update(jid, status="done", message=msg, progress="", result={"ok": ok, "failed": failed, "skipped": skipped})
+
+@router.post("/api/shots/{shot_id}/visual-review-segments")
+def visual_review_shot_segments(shot_id: int, background_tasks: BackgroundTasks):
+    """整镜头批量视频片段 AI 审核（只审已有视频文件的片段）。"""
+    db = SessionLocal()
+    try:
+        shot = db.get(Shot, shot_id)
+        if not shot: raise HTTPException(status_code=404, detail="分镜不存在")
+    finally:
+        db.close()
+    jid = _new_job("batch_video_segment_review")
+    background_tasks.add_task(run_shot_segments_vision_batch, jid, shot_id)
+    return {"message": "批量 AI 审核任务已启动", "job_id": jid}
 
 _KF_BATCH_LOCK = threading.Lock()
 _KF_BATCH_RUNNING = False
